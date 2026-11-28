@@ -1,6 +1,12 @@
 name: Run CI tests
 on:
   push:
+    branches:
+      - master
+      - gmp-0.2.x
+      - gmp-0.3.x
+      - gmp-0.4.x
+      - gmp-0.5.x
   pull_request:
   workflow_dispatch:
   schedule:
