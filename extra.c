@@ -5,6 +5,22 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wconversion"
+#endif
+#ifdef __GNUC__
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+#include <gmp.h>
+#ifdef __GNUC__
+#  pragma GCC diagnostic pop
+#endif
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
+
 static const zz_layout bytes_layout = {8, 1, 1, 0};
 
 zz_err
@@ -399,3 +415,34 @@ do_rnd:
 MAKE_MIX_LOGIC(and, &)
 MAKE_MIX_LOGIC(or, |)
 MAKE_MIX_LOGIC(xor, ^)
+
+/* XXX: Assume little-endian machines. */
+
+#define SIGN_EXT(x) (-(zz_digit_t)((int64_t)(x) < 0))
+
+zz_err
+zz_from_array(const zz_digit_t *arr, size_t len, zz_t *u)
+{
+    const zz_layout *native_layout = zz_get_layout();
+    zz_err ret = zz_import(len, arr, *native_layout, u);
+
+    if (ret) {
+        return ret; /* LCOV_EXCL_LINE */
+    }
+
+    zz_size_t n = u->size;
+    zz_digit_t csign = SIGN_EXT(arr[len - 1]);
+
+    while (n > 0 && u->digits[n - 1] == csign) {
+        n--;
+    }
+    u->size = n;
+    if (csign != 0) {
+        if (!mpn_neg(u->digits, u->digits, u->size)) {
+            u->digits[n] = 1;
+            u->size++;
+        }
+        u->negative = true;
+    }
+    return ZZ_OK;
+}

@@ -156,24 +156,6 @@ MPZ_from_str(PyObject *obj, int base)
     return res;
 }
 
-static zz_layout native_layout;
-
-#if defined(__MINGW32__) && defined(__GNUC__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wconversion"
-#endif
-#ifdef __GNUC__
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wsign-conversion"
-#endif
-#include <gmp.h>
-#ifdef __GNUC__
-#  pragma GCC diagnostic pop
-#endif
-#if defined(__MINGW32__) && defined(__GNUC__)
-#  pragma GCC diagnostic pop
-#endif
-
 Py_LOCAL_INLINE(int64_t) PyLong_AsInt64AndOverflow(PyObject *obj, int *error);
 
 Py_LOCAL(MPZ_Object *)
@@ -226,7 +208,7 @@ free:
         goto free; /* LCOV_EXCL_LINE */
     }
 
-    zz_err ret = zz_import((size_t)len, buf, native_layout, &res->z);
+    zz_err ret = zz_from_array((zz_digit_t *)buf, (size_t)len, &res->z);
 
     free(buf);
     if (ret) {
@@ -238,21 +220,6 @@ free:
                         "too many digits in integer");
         return NULL;
         /* LCOV_EXCL_STOP */
-    }
-    if (PyLong_IsNegative(obj)) {
-#define SIGN_EXT(x) (-(uint64_t)((int64_t)(x) < 0))
-        zz_size_t n = res->z.size;
-        uint64_t csign = SIGN_EXT(res->z.digits[n - 1]);
-
-        while (n > 0 && res->z.digits[n - 1] == csign) {
-            n--;
-        }
-        res->z.size = n;
-        if (!mpn_neg(res->z.digits, res->z.digits, res->z.size)) {
-            res->z.digits[n] = 1;
-            res->z.size++;
-        }
-        res->z.negative = true;
     }
     return res;
 #else
@@ -283,11 +250,12 @@ MPZ_to_int(MPZ_Object *u)
 #if PY_VERSION_HEX > 0x030E00B0
     size_t size = (size_t)u->z.size;
     unsigned char *buf = malloc(8*size);
+    const zz_layout *native_layout = zz_get_layout();
 
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    (void)zz_export(&u->z, native_layout, size, buf);
+    (void)zz_export(&u->z, *native_layout, size, buf);
 
     PyObject *res = PyLong_FromUnsignedNativeBytes(buf, 8*size,
                                                    Py_ASNATIVEBYTES_LITTLE_ENDIAN);
@@ -2833,8 +2801,6 @@ gmp_exec(PyObject *module)
     const zz_layout *layout = zz_get_layout();
 
     bits_per_digit = layout->bits_per_digit;
-    memcpy(&native_layout, layout, sizeof(zz_layout));
-    native_layout.digit_endianness = -1;
     Py_DECREF(MPZ_InfoType);
     if (mpz_info == NULL) {
         return -1; /* LCOV_EXCL_LINE */

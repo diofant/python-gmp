@@ -94,4 +94,6 @@ zz_i64_xor(int64_t u, const zz_t *v, zz_t *w)
                                long long: zz_xor_i64,    \
                                default: zz_xor))(U, V, W)
 
+zz_err zz_from_array(const zz_digit_t *arr, size_t len, zz_t *u);
+
 #endif /* EXTRA_H */
