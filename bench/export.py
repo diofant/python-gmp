@@ -10,3 +10,6 @@ for c in cases:
     i = eval(c)
     m = mpz(i)
     runner.bench_func(c, int, m)
+    c = f"-({c})"
+    m = -m
+    runner.bench_func(c, int, m)
