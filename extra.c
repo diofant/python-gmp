@@ -446,3 +446,15 @@ zz_from_array(const zz_digit_t *arr, size_t len, zz_t *u)
     }
     return ZZ_OK;
 }
+
+void
+zz_to_array(const zz_t *u, size_t len, zz_digit_t *arr)
+{
+    mpn_copyi(arr, u->digits, u->size);
+    if (len > u->size) {
+        memset(arr + u->size, 0, (len - (size_t)u->size)*sizeof(zz_digit_t));
+    }
+    if (u->negative) {
+        mpn_neg(arr, arr, (mp_size_t)len);
+    }
+}

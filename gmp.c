@@ -248,22 +248,18 @@ MPZ_to_int(MPZ_Object *u)
     }
 
 #if PY_VERSION_HEX > 0x030E00B0
-    size_t size = (size_t)u->z.size;
+    size_t size = (size_t)u->z.size + 1;
     unsigned char *buf = malloc(8*size);
-    const zz_layout *native_layout = zz_get_layout();
 
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    (void)zz_export(&u->z, *native_layout, size, buf);
+    zz_to_array(&u->z, size, (zz_digit_t *)buf);
 
-    PyObject *res = PyLong_FromUnsignedNativeBytes(buf, 8*size,
-                                                   Py_ASNATIVEBYTES_LITTLE_ENDIAN);
+    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(&u->z) + 8)/8,
+                                           Py_ASNATIVEBYTES_LITTLE_ENDIAN);
 
     free(buf);
-    if (res && zz_isneg(&u->z)) {
-        Py_SETREF(res, PyNumber_Negative(res));
-    }
     return res;
 #else
     size_t len;

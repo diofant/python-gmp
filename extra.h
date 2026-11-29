@@ -95,5 +95,6 @@ zz_i64_xor(int64_t u, const zz_t *v, zz_t *w)
                                default: zz_xor))(U, V, W)
 
 zz_err zz_from_array(const zz_digit_t *arr, size_t len, zz_t *u);
+void zz_to_array(const zz_t *u, size_t len, zz_digit_t *arr);
 
 #endif /* EXTRA_H */
