@@ -9,3 +9,6 @@ runner = pyperf.Runner()
 for c in cases:
     i = eval(c)
     runner.bench_func(c, mpz, i)
+    c = f"-({c})"
+    i = -i
+    runner.bench_func(c, mpz, i)

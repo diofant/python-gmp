@@ -156,52 +156,19 @@ MPZ_from_str(PyObject *obj, int base)
     return res;
 }
 
+Py_LOCAL_INLINE(int64_t) PyLong_AsInt64AndOverflow(PyObject *obj, int *error);
+
 Py_LOCAL(MPZ_Object *)
 MPZ_from_int(PyObject *obj)
 {
-#if defined(ON_CPYTHON) && !defined(Py_LIMITED_API)
-    PyLongExport long_export = {0, 0, 0, 0, 0};
-    const zz_layout *int_layout = (zz_layout *)PyLong_GetNativeLayout();
-    MPZ_Object *res = NULL;
+    int error;
+    int64_t value = PyLong_AsInt64AndOverflow(obj, &error);
 
-    if (PyLong_Export(obj, &long_export) < 0) {
-        return res; /* LCOV_EXCL_LINE */
-    }
-    if (long_export.digits) {
-        res = MPZ_new();
-        if (!res) {
-            return NULL; /* LCOV_EXCL_LINE */
-        }
-
-        zz_err ret = zz_import((size_t)long_export.ndigits,
-                               long_export.digits, *int_layout, &res->z);
-
-        if (ret) {
-            /* LCOV_EXCL_START */
-            if (ret == ZZ_MEM) {
-                return (MPZ_Object *)PyErr_NoMemory();
-            }
-            PyErr_SetString(PyExc_OverflowError,
-                            "too many digits in integer");
+    if (!error) {
+        if (value == -1 && PyErr_Occurred()) {
             return NULL;
-            /* LCOV_EXCL_STOP */
         }
-        if (long_export.negative) {
-            (void)zz_neg(&res->z, &res->z);
-        }
-        PyLong_FreeExport(&long_export);
-    }
-    else {
-        res = MPZ_new();
-        if (res && zz_set(long_export.value, &res->z)) {
-            PyErr_NoMemory(); /* LCOV_EXCL_LINE */
-        }
-    }
-    return res;
-#else
-    int64_t value;
 
-    if (!PyLong_AsInt64(obj, &value)) {
         MPZ_Object *res = MPZ_new();
 
         if (res && zz_set(value, &res->z)) {
@@ -209,8 +176,53 @@ MPZ_from_int(PyObject *obj)
         }
         return res;
     }
-    PyErr_Clear();
 
+#if PY_VERSION_HEX > 0x030E00B0
+    Py_ssize_t expected = PyLong_AsNativeBytes(obj, NULL, 0,
+                                               Py_ASNATIVEBYTES_LITTLE_ENDIAN);
+
+    if (expected < 0) {
+        return NULL; /* LCOV_EXCL_LINE */
+    }
+
+    Py_ssize_t len = (8*expected + bits_per_digit - 1)/bits_per_digit;
+    unsigned char *buf = malloc((size_t)len*8);
+
+    if (!buf) {
+        return (MPZ_Object *)PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+    }
+
+    expected = PyLong_AsNativeBytes(obj, buf, len*8,
+                                    Py_ASNATIVEBYTES_LITTLE_ENDIAN);
+    if (expected < 0) {
+free:
+        /* LCOV_EXCL_START */
+        free(buf);
+        return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+
+    MPZ_Object *res = MPZ_new();
+
+    if (!res) {
+        goto free; /* LCOV_EXCL_LINE */
+    }
+
+    zz_err ret = zz_from_array((zz_digit_t *)buf, (size_t)len, &res->z);
+
+    free(buf);
+    if (ret) {
+        /* LCOV_EXCL_START */
+        if (ret == ZZ_MEM) {
+            return (MPZ_Object *)PyErr_NoMemory();
+        }
+        PyErr_SetString(PyExc_OverflowError,
+                        "too many digits in integer");
+        return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+    return res;
+#else
     PyObject *str = PyNumber_ToBase(obj, 16);
 
     if (!str) {
@@ -221,8 +233,10 @@ MPZ_from_int(PyObject *obj)
 
     Py_DECREF(str);
     return res;
-#endif /* defined(ON_CPYTHON) && !defined(Py_LIMITED_API) */
+#endif /* PY_VERSION_HEX > 0x030E00B0 */
 }
+
+Py_LOCAL(void) revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r);
 
 Py_LOCAL(PyObject *)
 MPZ_to_int(MPZ_Object *u)
@@ -233,19 +247,20 @@ MPZ_to_int(MPZ_Object *u)
         return PyLong_FromInt64(value);
     }
 
-#if defined(ON_CPYTHON) && !defined(Py_LIMITED_API)
-    const zz_layout *int_layout = (zz_layout *)PyLong_GetNativeLayout();
-    size_t size = (zz_bitlen(&u->z) + int_layout->bits_per_digit
-                   - 1)/int_layout->bits_per_digit;
-    void *digits;
-    PyLongWriter *writer = PyLongWriter_Create(zz_isneg(&u->z),
-                                               (Py_ssize_t)size, &digits);
+#if PY_VERSION_HEX > 0x030E00B0
+    size_t size = (size_t)u->z.size + 1;
+    unsigned char *buf = malloc(8*size);
 
-    if (!writer) {
-        return NULL; /* LCOV_EXCL_LINE */
+    if (!buf) {
+        return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    (void)zz_export(&u->z, *int_layout, size, digits);
-    return PyLongWriter_Finish(writer);
+    zz_to_array(&u->z, size, (zz_digit_t *)buf);
+
+    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(&u->z) + 8)/8,
+                                           Py_ASNATIVEBYTES_LITTLE_ENDIAN);
+
+    free(buf);
+    return res;
 #else
     size_t len;
 
@@ -265,7 +280,7 @@ MPZ_to_int(MPZ_Object *u)
 
     free(buf);
     return res;
-#endif /* defined(ON_CPYTHON) && !defined(Py_LIMITED_API) */
+#endif /* PY_VERSION_HEX > 0x030E00B0 */
 }
 
 Py_LOCAL(void)
