@@ -2780,7 +2780,7 @@ static PyStructSequence_Desc mpz_info_desc = {
 Py_LOCAL(int)
 gmp_exec(PyObject *module)
 {
-    if (zz_setup()) {
+    if (zz_setup(PyMem_Malloc, PyMem_Realloc, PyMem_Free)) {
         return -1; /* LCOV_EXCL_LINE */
     }
     if (PyModule_AddType(module, &MPZ_Type) < 0) {
