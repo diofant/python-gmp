@@ -264,19 +264,19 @@ MPZ_to_int(MPZ_Object *u)
 #else
     size_t len;
 
-    (void)zz_sizeinbase(&u->z, 16, &len);
+    (void)zz_sizeinbase(&u->z, 32, &len);
     len += zz_isneg(&u->z);
 
     char *buf = malloc(len + 1);
 
-    if (zz_get_str(&u->z, 16, buf)) {
+    if (zz_get_str(&u->z, 32, buf)) {
         /* LCOV_EXCL_START */
         free(buf);
         return PyErr_NoMemory();
         /* LCOV_EXCL_STOP */
     }
 
-    PyObject *res = PyLong_FromString(buf, NULL, 16);
+    PyObject *res = PyLong_FromString(buf, NULL, 32);
 
     free(buf);
     return res;
