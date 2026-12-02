@@ -208,7 +208,7 @@ free:
         goto free; /* LCOV_EXCL_LINE */
     }
 
-    zz_err ret = zz_from_array((zz_digit_t *)buf, (size_t)len, &res->z);
+    zz_err ret = zz_set_bytes(buf, (size_t)len*8, true, &res->z);
 
     free(buf);
     if (ret) {
@@ -254,7 +254,7 @@ MPZ_to_int(MPZ_Object *u)
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    zz_to_array(&u->z, size, (zz_digit_t *)buf);
+    zz_get_bytes(&u->z, 8*size, true, &buf);
 
     PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(&u->z) + 8)/8,
                                            Py_ASNATIVEBYTES_LITTLE_ENDIAN);
@@ -309,7 +309,7 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
     zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
 
     if (ret == ZZ_OK) {
-        if (is_little && len) {
+        if (!is_little && len) {
             revstr(buf, 0, len - 1);
         }
         return bytes;
@@ -351,9 +351,9 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
         return NULL; /* LCOV_EXCL_LINE */
     }
     if (!len) {
-        is_little = 0;
+        is_little = 1;
     }
-    if (is_little) {
+    if (!is_little) {
         unsigned char *tmp = malloc((size_t)len);
 
         if (!tmp) {
@@ -372,7 +372,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     if (!res) {
         /* LCOV_EXCL_START */
         Py_DECREF(bytes);
-        if (is_little) {
+        if (!is_little) {
             free(buf);
         }
         return NULL;
@@ -382,7 +382,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     zz_err ret = zz_set_bytes(buf, (size_t)len, is_signed, &res->z);
 
     Py_DECREF(bytes);
-    if (is_little) {
+    if (!is_little) {
         free(buf);
     }
     if (ret) {

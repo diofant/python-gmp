@@ -30,7 +30,4 @@ typedef enum {
 zz_err zz_mpmath_normalize(zz_bitcnt_t prec, zz_rnd rnd, bool *negative,
                            zz_t *man, zz_t *exp, zz_bitcnt_t *bc);
 
-zz_err zz_from_array(const zz_digit_t *arr, size_t len, zz_t *u);
-void zz_to_array(const zz_t *u, size_t len, zz_digit_t *arr);
-
 #endif /* EXTRA_H */

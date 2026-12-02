@@ -757,6 +757,7 @@ def test_methods(x):
 @example(-32383289396013590652, 0, "big", True)
 @example(-384, 1, "big", True)
 @example(32768, 2, "big", True)
+@example(-1, 16, "little", True)
 def test_to_bytes_bulk(x, length, byteorder, signed):
     try:
         rx = x.to_bytes(length, byteorder, signed=signed)
@@ -816,6 +817,7 @@ def test_to_bytes_interface():
 @example(-1, 3, "big", True)
 @example(-2, 3, "big", True)
 @example(-2, 5, "little", True)
+@example(-1, 16, "little", True)
 def test_from_bytes_bulk(x, length, byteorder, signed):
     try:
         bytes = x.to_bytes(length, byteorder, signed=signed)
