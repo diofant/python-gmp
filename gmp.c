@@ -297,7 +297,7 @@ revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r)
 }
 
 Py_LOCAL(PyObject *)
-MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
+MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 {
     PyObject *bytes = PyBytes_FromStringAndSize(NULL, len);
 
@@ -309,7 +309,7 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
     zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
 
     if (ret == ZZ_OK) {
-        if (!is_little && len) {
+        if (is_big && len) {
             revstr(buf, 0, len - 1);
         }
         return bytes;
@@ -338,7 +338,7 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
 }
 
 Py_LOCAL(MPZ_Object *)
-MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
+MPZ_from_bytes(PyObject *obj, int is_big, int is_signed)
 {
     PyObject *bytes = PyObject_Bytes(obj);
     unsigned char *buf;
@@ -351,9 +351,9 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
         return NULL; /* LCOV_EXCL_LINE */
     }
     if (!len) {
-        is_little = 1;
+        is_big = 0;
     }
-    if (!is_little) {
+    if (is_big) {
         unsigned char *tmp = malloc((size_t)len);
 
         if (!tmp) {
@@ -372,7 +372,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     if (!res) {
         /* LCOV_EXCL_START */
         Py_DECREF(bytes);
-        if (!is_little) {
+        if (is_big) {
             free(buf);
         }
         return NULL;
@@ -382,7 +382,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     zz_err ret = zz_set_bytes(buf, (size_t)len, is_signed, &res->z);
 
     Py_DECREF(bytes);
-    if (!is_little) {
+    if (is_big) {
         free(buf);
     }
     if (ret) {
@@ -1373,7 +1373,7 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
     }
 
     Py_ssize_t length = 1;
-    int is_little = 0, is_signed = 0;
+    int is_big = 1, is_signed = 0;
 
     if (argidx[0] >= 0) {
         PyObject *arg = args[argidx[0]];
@@ -1402,10 +1402,10 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
                 return NULL; /* LCOV_EXCL_LINE */
             }
             else if (strcmp(byteorder, "big") == 0) {
-                is_little = 0;
+                is_big = 1;
             }
             else if (strcmp(byteorder, "little") == 0) {
-                is_little = 1;
+                is_big = 0;
             }
             else {
                 PyErr_SetString(PyExc_ValueError,
@@ -1422,13 +1422,13 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
     if (argidx[2] >= 0) {
         is_signed = PyObject_IsTrue(args[argidx[2]]);
     }
-    return MPZ_to_bytes((MPZ_Object *)self, length, is_little, is_signed);
+    return MPZ_to_bytes((MPZ_Object *)self, length, is_big, is_signed);
 }
 
 Py_LOCAL(PyObject *)
 _from_bytes(PyObject *Py_UNUSED(type), PyObject *bytes)
 {
-    return (PyObject *)MPZ_from_bytes(bytes, 0, 1);
+    return (PyObject *)MPZ_from_bytes(bytes, 1, 1);
 }
 
 Py_LOCAL(PyObject *)
@@ -1449,7 +1449,7 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
         return NULL;
     }
 
-    int is_little = 0, is_signed = 0;
+    int is_big = 1, is_signed = 0;
 
     if (argidx[1] >= 0) {
         PyObject *arg = args[argidx[1]];
@@ -1461,10 +1461,10 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
                 return NULL; /* LCOV_EXCL_LINE */
             }
             else if (strcmp(byteorder, "big") == 0) {
-                is_little = 0;
+                is_big = 1;
             }
             else if (strcmp(byteorder, "little") == 0) {
-                is_little = 1;
+                is_big = 0;
             }
             else {
                 PyErr_SetString(PyExc_ValueError,
@@ -1483,7 +1483,7 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
     if (argidx[2] >= 0) {
         is_signed = PyObject_IsTrue(args[argidx[2]]);
     }
-    return (PyObject *)MPZ_from_bytes(args[argidx[0]], is_little, is_signed);
+    return (PyObject *)MPZ_from_bytes(args[argidx[0]], is_big, is_signed);
 }
 
 Py_LOCAL(PyObject *)
@@ -1598,7 +1598,7 @@ __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
 
     return Py_BuildValue("N(N)",
                          PyObject_GetAttrString(self, "_from_bytes"),
-                         MPZ_to_bytes(u, (Py_ssize_t)(len + 7)/8 + 1, 0, 1));
+                         MPZ_to_bytes(u, (Py_ssize_t)(len + 7)/8 + 1, 1, 1));
 }
 
 Py_LOCAL(PyObject *)
