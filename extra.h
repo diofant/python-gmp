@@ -5,11 +5,6 @@
 
 extern uint8_t bits_per_digit;
 
-zz_err zz_get_bytes(const zz_t *u, size_t len, bool is_signed,
-                    unsigned char **buf);
-zz_err zz_set_bytes(const unsigned char *buf, size_t len,
-                    bool is_signed, zz_t *u);
-
 #define zz_quo(u, v, w) zz_div((u), (v), (w), NULL)
 #define zz_rem(u, v, w) zz_div((u), (v), NULL, (w))
 
