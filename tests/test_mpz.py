@@ -978,11 +978,13 @@ def test_frombase_auto(x):
 @pytest.mark.parametrize("protocol",
                          range(pickle.HIGHEST_PROTOCOL + 1))
 @given(bigints())
+@example(-6277101735386680763835789423207666416102355444464034512895)
 def test_pickle(protocol, x):
     print(f"{x=}", flush=True)
     mx = mpz(x)
     print(f"{mx=}", flush=True)
-    assert mx == pickle.loads(pickle.dumps(mx, protocol))
+    d = pickle.dumps(mx, protocol)
+    assert mx == pickle.loads(d)
 
 
 @settings(max_examples=100)
