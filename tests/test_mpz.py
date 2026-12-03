@@ -979,7 +979,9 @@ def test_frombase_auto(x):
                          range(pickle.HIGHEST_PROTOCOL + 1))
 @given(bigints())
 def test_pickle(protocol, x):
+    print(f"{x=}", flush=True)
     mx = mpz(x)
+    print(f"{mx=}", flush=True)
     assert mx == pickle.loads(pickle.dumps(mx, protocol))
 
 

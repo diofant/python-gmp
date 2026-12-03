@@ -66,7 +66,7 @@ test-command = "pytest {package}"
 [tool.cibuildwheel.environment]
 LD_LIBRARY_PATH = "$(pwd)/.local/lib:$LD_LIBRARY_PATH"
 PKG_CONFIG_PATH = "$(pwd)/.local/lib/pkgconfig"
-PYTEST_ADDOPTS = "-n 2"
+PYTEST_ADDOPTS = "-vs"
 CFLAGS = "-Wall -Werror -Wconversion"
 
 [tool.cibuildwheel.windows]
