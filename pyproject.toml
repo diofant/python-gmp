@@ -74,6 +74,6 @@ archs = ["auto64"]
 before-all = "msys2 -c scripts/cibw_before_all.sh"
 
 [tool.cibuildwheel.windows.environment]
-PYTEST_ADDOPTS = "-n 2"
+PYTEST_ADDOPTS = "-vs"
 CFLAGS = ""
 PATH = ".\\\\.local\\\\bin;$PATH"
