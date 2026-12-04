@@ -11,7 +11,7 @@ build:
         - curl
     jobs:
       post_checkout:
-        - git fetch --tags  # readthedocs/readthedocs.org#10715
+        - git fetch --unshallow || true
       pre_create_environment:
         - sh scripts/cibw_before_all.sh --skip-gmp
     tools:
