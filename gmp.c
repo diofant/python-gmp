@@ -1428,7 +1428,7 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
 Py_LOCAL(PyObject *)
 _from_bytes(PyObject *Py_UNUSED(type), PyObject *bytes)
 {
-    return (PyObject *)MPZ_from_bytes(bytes, 0, 1);
+    return (PyObject *)MPZ_from_bytes(bytes, 1, 1);
 }
 
 Py_LOCAL(PyObject *)
@@ -1594,10 +1594,11 @@ Py_LOCAL(PyObject *)
 __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
 {
     MPZ_Object *u = (MPZ_Object *)self;
+    zz_bitcnt_t len = zz_bitlen(&u->z);
 
     return Py_BuildValue("N(N)",
                          PyObject_GetAttrString(self, "_from_bytes"),
-                         MPZ_to_bytes(u, 8*(u->z.size + 1), 0, 1));
+                         MPZ_to_bytes(u, (Py_ssize_t)(len + 7)/8 + 1, 1, 1));
 }
 
 Py_LOCAL(PyObject *)
