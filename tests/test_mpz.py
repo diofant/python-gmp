@@ -833,6 +833,7 @@ def test_from_bytes_bulk(x, length, byteorder, signed):
 @given(bigints())
 @example(0)
 @example(-1)
+@example(-6277101735386680763835789423207666416102355444464034512895)
 def test_to_from_bytes_fastpath_roundtrip(x):
     print(f"{x=}", flush=True)
     mx = mpz(x)
