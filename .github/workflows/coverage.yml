@@ -40,7 +40,7 @@ jobs:
                                       -Csetup-args=-Db_coverage=true
         env:
           PKG_CONFIG_PATH: ${{ github.workspace }}/.local/lib/pkgconfig
-      - run: pytest -vs
+      - run: pytest
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/.local/lib
       - name: Get coverage data

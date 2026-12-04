@@ -66,7 +66,7 @@ test-command = "pytest {package}"
 [tool.cibuildwheel.environment]
 LD_LIBRARY_PATH = "$(pwd)/.local/lib:$LD_LIBRARY_PATH"
 PKG_CONFIG_PATH = "$(pwd)/.local/lib/pkgconfig"
-PYTEST_ADDOPTS = "-vs"
+PYTEST_ADDOPTS = "-n 2"
 CFLAGS = "-Wall -Werror -Wconversion"
 
 [tool.cibuildwheel.windows]
@@ -74,6 +74,6 @@ archs = ["auto64"]
 before-all = "msys2 -c scripts/cibw_before_all.sh"
 
 [tool.cibuildwheel.windows.environment]
-PYTEST_ADDOPTS = "-vs"
+PYTEST_ADDOPTS = "-n 2"
 CFLAGS = ""
 PATH = ".\\\\.local\\\\bin;$PATH"
