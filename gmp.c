@@ -306,7 +306,11 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
     }
 
     unsigned char *buf = (unsigned char *)PyBytes_AsString(bytes);
+    printf("before=%c\n", buf[len]);
+    fflush(stdout);
     zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+    printf("after=%c\n", buf[len]);
+    fflush(stdout);
 
     if (ret == ZZ_OK) {
         if (is_big && len) {
