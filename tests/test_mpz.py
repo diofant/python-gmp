@@ -828,6 +828,17 @@ def test_from_bytes_bulk(x, length, byteorder, signed):
         assert rx == mpz.from_bytes(list(bytes), byteorder, signed=signed)
 
 
+@given(bigints())
+@example(0)
+@example(-1)
+@example(-6277101735386680763835789423207666416102355444464034512895)
+def test_to_from_bytes_fastpath_roundtrip(x):
+    mx = mpz(x)
+    length = (x.bit_length() + BITS_PER_DIGIT - 1)//BITS_PER_DIGIT + 1
+    bytes = mx.to_bytes(8*length, "little", signed=True)
+    assert mpz.from_bytes(bytes, "little", signed=True) == mx
+
+
 def test_from_bytes_interface():
     with pytest.raises(TypeError):
         mpz.from_bytes()
