@@ -208,7 +208,7 @@ free:
         goto free; /* LCOV_EXCL_LINE */
     }
 
-    zz_err ret = zz_from_array((zz_digit_t *)buf, (size_t)len, &res->z);
+    zz_err ret = zz_set_bytes(buf, (size_t)len*8, true, &res->z);
 
     free(buf);
     if (ret) {
@@ -254,7 +254,7 @@ MPZ_to_int(MPZ_Object *u)
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    zz_to_array(&u->z, size, (zz_digit_t *)buf);
+    zz_get_bytes(&u->z, 8*size, true, &buf);
 
     PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(&u->z) + 8)/8,
                                            Py_ASNATIVEBYTES_LITTLE_ENDIAN);
@@ -264,19 +264,19 @@ MPZ_to_int(MPZ_Object *u)
 #else
     size_t len;
 
-    (void)zz_sizeinbase(&u->z, 16, &len);
+    (void)zz_sizeinbase(&u->z, 32, &len);
     len += zz_isneg(&u->z);
 
     char *buf = malloc(len + 1);
 
-    if (zz_get_str(&u->z, 16, buf)) {
+    if (zz_get_str(&u->z, 32, buf)) {
         /* LCOV_EXCL_START */
         free(buf);
         return PyErr_NoMemory();
         /* LCOV_EXCL_STOP */
     }
 
-    PyObject *res = PyLong_FromString(buf, NULL, 16);
+    PyObject *res = PyLong_FromString(buf, NULL, 32);
 
     free(buf);
     return res;
@@ -296,24 +296,64 @@ revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r)
     }
 }
 
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wconversion"
+#endif
+#ifdef __GNUC__
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+#include <gmp.h>
+#ifdef __GNUC__
+#  pragma GCC diagnostic pop
+#endif
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
+
 Py_LOCAL(PyObject *)
-MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
+MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 {
-    PyObject *bytes = PyBytes_FromStringAndSize(NULL, len);
+    unsigned char *buf = malloc((size_t)len);
+    zz_err ret = ZZ_OK;
+    bool is_negative = zz_isneg(&u->z);
 
-    if (!bytes) {
-        return NULL; /* LCOV_EXCL_LINE */
+    if (!buf) {
+        return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-
-    unsigned char *buf = (unsigned char *)PyBytes_AsString(bytes);
-    zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
-
+    if (is_signed && len%8 == 0 && u->z.size + 1 == len/8) {
+        zz_digit_t *arr = (zz_digit_t *)buf;
+        printf("in:\n");
+        fflush(stdout);
+        mpn_copyi(arr, u->z.digits, u->z.size);
+        printf("copyi done:\n");
+        fflush(stdout);
+        //memset(arr + u->z.size, 0, (size_t)(len - 8*u->z.size));
+        mpn_zero(arr + u->z.size, len/8 - u->z.size);
+        printf("memset done:\n");
+        fflush(stdout);
+        if (is_negative) {
+            printf("in is_negative:\n");
+            fflush(stdout);
+            mpn_neg(arr, arr, (mp_size_t)u->z.size + 1);
+        }
+        printf("out:\n");
+        fflush(stdout);
+    }
+    else {
+        ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+    }
     if (ret == ZZ_OK) {
-        if (is_little && len) {
+        if (is_big && len) {
             revstr(buf, 0, len - 1);
         }
+        PyObject *bytes = PyBytes_FromStringAndSize((char *)buf, len);
+
+        free(buf);
         return bytes;
     }
+    free(buf);
     if (ret == ZZ_BUF) {
         if (zz_isneg(&u->z) && !is_signed) {
             PyErr_SetString(PyExc_OverflowError,
@@ -323,22 +363,20 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_little, int is_signed)
 #if (PY_VERSION_HEX < 0x030D08F0 || (PY_VERSION_HEX >= 0x030E0000 \
                                      && PY_VERSION_HEX < 0x030E00C3))
             if (!len && zz_cmp(&u->z, -1) == ZZ_EQ) {
-                return bytes;
+                return PyBytes_FromStringAndSize("", 0);
             }
 #endif
             PyErr_SetString(PyExc_OverflowError, "int too big to convert");
         }
-        Py_DECREF(bytes);
         return NULL;
     }
     /* LCOV_EXCL_START */
-    Py_DECREF(bytes);
     return PyErr_NoMemory();
     /* LCOV_EXCL_STOP */
 }
 
 Py_LOCAL(MPZ_Object *)
-MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
+MPZ_from_bytes(PyObject *obj, int is_big, int is_signed)
 {
     PyObject *bytes = PyObject_Bytes(obj);
     unsigned char *buf;
@@ -351,9 +389,9 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
         return NULL; /* LCOV_EXCL_LINE */
     }
     if (!len) {
-        is_little = 0;
+        is_big = 0;
     }
-    if (is_little) {
+    if (is_big) {
         unsigned char *tmp = malloc((size_t)len);
 
         if (!tmp) {
@@ -372,7 +410,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     if (!res) {
         /* LCOV_EXCL_START */
         Py_DECREF(bytes);
-        if (is_little) {
+        if (is_big) {
             free(buf);
         }
         return NULL;
@@ -382,7 +420,7 @@ MPZ_from_bytes(PyObject *obj, int is_little, int is_signed)
     zz_err ret = zz_set_bytes(buf, (size_t)len, is_signed, &res->z);
 
     Py_DECREF(bytes);
-    if (is_little) {
+    if (is_big) {
         free(buf);
     }
     if (ret) {
@@ -1373,7 +1411,7 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
     }
 
     Py_ssize_t length = 1;
-    int is_little = 0, is_signed = 0;
+    int is_big = 1, is_signed = 0;
 
     if (argidx[0] >= 0) {
         PyObject *arg = args[argidx[0]];
@@ -1402,10 +1440,10 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
                 return NULL; /* LCOV_EXCL_LINE */
             }
             else if (strcmp(byteorder, "big") == 0) {
-                is_little = 0;
+                is_big = 1;
             }
             else if (strcmp(byteorder, "little") == 0) {
-                is_little = 1;
+                is_big = 0;
             }
             else {
                 PyErr_SetString(PyExc_ValueError,
@@ -1422,13 +1460,13 @@ to_bytes(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
     if (argidx[2] >= 0) {
         is_signed = PyObject_IsTrue(args[argidx[2]]);
     }
-    return MPZ_to_bytes((MPZ_Object *)self, length, is_little, is_signed);
+    return MPZ_to_bytes((MPZ_Object *)self, length, is_big, is_signed);
 }
 
 Py_LOCAL(PyObject *)
 _from_bytes(PyObject *Py_UNUSED(type), PyObject *bytes)
 {
-    return (PyObject *)MPZ_from_bytes(bytes, 0, 1);
+    return (PyObject *)MPZ_from_bytes(bytes, 1, 1);
 }
 
 Py_LOCAL(PyObject *)
@@ -1449,7 +1487,7 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
         return NULL;
     }
 
-    int is_little = 0, is_signed = 0;
+    int is_big = 1, is_signed = 0;
 
     if (argidx[1] >= 0) {
         PyObject *arg = args[argidx[1]];
@@ -1461,10 +1499,10 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
                 return NULL; /* LCOV_EXCL_LINE */
             }
             else if (strcmp(byteorder, "big") == 0) {
-                is_little = 0;
+                is_big = 1;
             }
             else if (strcmp(byteorder, "little") == 0) {
-                is_little = 1;
+                is_big = 0;
             }
             else {
                 PyErr_SetString(PyExc_ValueError,
@@ -1483,7 +1521,7 @@ from_bytes(PyTypeObject *Py_UNUSED(type), PyObject *const *args,
     if (argidx[2] >= 0) {
         is_signed = PyObject_IsTrue(args[argidx[2]]);
     }
-    return (PyObject *)MPZ_from_bytes(args[argidx[0]], is_little, is_signed);
+    return (PyObject *)MPZ_from_bytes(args[argidx[0]], is_big, is_signed);
 }
 
 Py_LOCAL(PyObject *)
@@ -1598,7 +1636,7 @@ __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
 
     return Py_BuildValue("N(N)",
                          PyObject_GetAttrString(self, "_from_bytes"),
-                         MPZ_to_bytes(u, (Py_ssize_t)(len + 7)/8 + 1, 0, 1));
+                         MPZ_to_bytes(u, (Py_ssize_t)(len + 7)/8 + 1, 1, 1));
 }
 
 Py_LOCAL(PyObject *)
@@ -2780,7 +2818,7 @@ static PyStructSequence_Desc mpz_info_desc = {
 Py_LOCAL(int)
 gmp_exec(PyObject *module)
 {
-    if (zz_setup()) {
+    if (zz_setup(PyMem_Malloc, PyMem_Realloc, PyMem_Free)) {
         return -1; /* LCOV_EXCL_LINE */
     }
     if (PyModule_AddType(module, &MPZ_Type) < 0) {
