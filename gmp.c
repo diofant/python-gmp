@@ -296,6 +296,22 @@ revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r)
     }
 }
 
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wconversion"
+#endif
+#ifdef __GNUC__
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+#include <gmp.h>
+#ifdef __GNUC__
+#  pragma GCC diagnostic pop
+#endif
+#if defined(__MINGW32__) && defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
+
 Py_LOCAL(PyObject *)
 MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 {
@@ -306,8 +322,30 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
     }
 
     unsigned char *buf = (unsigned char *)PyBytes_AsString(bytes);
-    zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+    zz_err ret = ZZ_OK;
 
+    bool is_negative = zz_isneg(&u->z);
+    if (is_signed && len%8 == 0 && u->z.size + 1 == len/8) {
+        printf("in:\n");
+        fflush(stdout);
+        mpn_copyi((zz_digit_t *)buf, u->z.digits, u->z.size);
+        printf("copyi done:\n");
+        fflush(stdout);
+        memset((zz_digit_t *)buf + u->z.size, 0, (size_t)(len - 8*u->z.size));
+        printf("memset done:\n");
+        fflush(stdout);
+        if (is_negative) {
+            printf("in is_negative:\n");
+            fflush(stdout);
+            mpn_neg((zz_digit_t *)buf, (zz_digit_t *)buf,
+                    (mp_size_t)u->z.size + 1);
+        }
+        printf("out:\n");
+        fflush(stdout);
+    }
+    else {
+        ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+    }
     if (ret == ZZ_OK) {
         if (is_big && len) {
             revstr(buf, 0, len - 1);
