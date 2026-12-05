@@ -837,8 +837,7 @@ def test_from_bytes_bulk(x, length, byteorder, signed):
 def test_to_from_bytes_fastpath_roundtrip(x):
     mx = mpz(x)
     length = (x.bit_length() + BITS_PER_DIGIT - 1)//BITS_PER_DIGIT + 1
-#   bytes = mx.to_bytes(8*length, "little", signed=True)
-    bytes = x.to_bytes(8*length, "little", signed=True)
+    bytes = mx.to_bytes(8*length, "little", signed=True)
     assert mpz.from_bytes(bytes, "little", signed=True) == mx
 
 
