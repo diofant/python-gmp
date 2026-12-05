@@ -326,19 +326,20 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 
     bool is_negative = zz_isneg(&u->z);
     if (is_signed && len%8 == 0 && u->z.size + 1 == len/8) {
+        zz_digit_t *arr = (zz_digit_t *)buf;
         printf("in:\n");
         fflush(stdout);
-        mpn_copyi((zz_digit_t *)buf, u->z.digits, u->z.size);
+        mpn_copyi(arr, u->z.digits, u->z.size);
         printf("copyi done:\n");
         fflush(stdout);
-        memset((zz_digit_t *)buf + u->z.size, 0, (size_t)(len - 8*u->z.size));
+        //memset(arr + u->z.size, 0, (size_t)(len - 8*u->z.size));
+        mpn_zero(arr + u->z.size, len/8 - u->z.size);
         printf("memset done:\n");
         fflush(stdout);
         if (is_negative) {
             printf("in is_negative:\n");
             fflush(stdout);
-            mpn_neg((zz_digit_t *)buf, (zz_digit_t *)buf,
-                    (mp_size_t)u->z.size + 1);
+            mpn_neg(arr, arr, (mp_size_t)u->z.size + 1);
         }
         printf("out:\n");
         fflush(stdout);
