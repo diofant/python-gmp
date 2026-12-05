@@ -315,16 +315,13 @@ revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r)
 Py_LOCAL(PyObject *)
 MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 {
-    PyObject *bytes = PyBytes_FromStringAndSize(NULL, len);
-
-    if (!bytes) {
-        return NULL; /* LCOV_EXCL_LINE */
-    }
-
-    unsigned char *buf = (unsigned char *)PyBytes_AsString(bytes);
+    unsigned char *buf = malloc((size_t)len);
     zz_err ret = ZZ_OK;
-
     bool is_negative = zz_isneg(&u->z);
+
+    if (!buf) {
+        return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+    }
     if (is_signed && len%8 == 0 && u->z.size + 1 == len/8) {
         zz_digit_t *arr = (zz_digit_t *)buf;
         printf("in:\n");
@@ -351,8 +348,12 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
         if (is_big && len) {
             revstr(buf, 0, len - 1);
         }
+        PyObject *bytes = PyBytes_FromStringAndSize((char *)buf, len);
+
+        free(buf);
         return bytes;
     }
+    free(buf);
     if (ret == ZZ_BUF) {
         if (zz_isneg(&u->z) && !is_signed) {
             PyErr_SetString(PyExc_OverflowError,
@@ -362,16 +363,14 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 #if (PY_VERSION_HEX < 0x030D08F0 || (PY_VERSION_HEX >= 0x030E0000 \
                                      && PY_VERSION_HEX < 0x030E00C3))
             if (!len && zz_cmp(&u->z, -1) == ZZ_EQ) {
-                return bytes;
+                return PyBytes_FromStringAndSize("", 0);
             }
 #endif
             PyErr_SetString(PyExc_OverflowError, "int too big to convert");
         }
-        Py_DECREF(bytes);
         return NULL;
     }
     /* LCOV_EXCL_START */
-    Py_DECREF(bytes);
     return PyErr_NoMemory();
     /* LCOV_EXCL_STOP */
 }
