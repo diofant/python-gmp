@@ -299,6 +299,40 @@ revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r)
 Py_LOCAL(PyObject *)
 MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
 {
+#if defined(PYPY_VERSION)
+    unsigned char *buf = malloc((size_t)len);
+
+    if (!buf) {
+        return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+    }
+
+    zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+
+    if (ret == ZZ_OK) {
+        if (is_big && len) {
+            revstr(buf, 0, len - 1);
+        }
+        PyObject *bytes = PyBytes_FromStringAndSize((char *)buf, len);
+
+        free(buf);
+        return bytes;
+    }
+    free(buf);
+    if (ret == ZZ_BUF) {
+        if (zz_isneg(&u->z) && !is_signed) {
+            PyErr_SetString(PyExc_OverflowError,
+                            "can't convert negative mpz to unsigned");
+        }
+        else {
+            if (!len && zz_cmp(&u->z, -1) == ZZ_EQ) {
+                return PyBytes_FromStringAndSize("", 0);
+            }
+            PyErr_SetString(PyExc_OverflowError, "int too big to convert");
+        }
+        return NULL;
+    }
+    return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+#else
     PyObject *bytes = PyBytes_FromStringAndSize(NULL, len);
 
     if (!bytes) {
@@ -320,12 +354,12 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
                             "can't convert negative mpz to unsigned");
         }
         else {
-#if (PY_VERSION_HEX < 0x030D08F0 || (PY_VERSION_HEX >= 0x030E0000 \
-                                     && PY_VERSION_HEX < 0x030E00C3))
+#  if (PY_VERSION_HEX < 0x030D08F0 || (PY_VERSION_HEX >= 0x030E0000 \
+                                       && PY_VERSION_HEX < 0x030E00C3))
             if (!len && zz_cmp(&u->z, -1) == ZZ_EQ) {
                 return bytes;
             }
-#endif
+#  endif
             PyErr_SetString(PyExc_OverflowError, "int too big to convert");
         }
         Py_DECREF(bytes);
@@ -335,6 +369,7 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
     Py_DECREF(bytes);
     return PyErr_NoMemory();
     /* LCOV_EXCL_STOP */
+#endif /* defined(PYPY_VERSION) */
 }
 
 Py_LOCAL(MPZ_Object *)
