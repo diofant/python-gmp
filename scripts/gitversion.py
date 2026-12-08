@@ -8,7 +8,7 @@ import sys
 
 
 def git_version():
-    p = subprocess.Popen(["git", "describe"],
+    p = subprocess.Popen(["git", "describe", "--always"],
                          stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE,
                          cwd=os.path.dirname(__file__))
