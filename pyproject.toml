@@ -64,7 +64,8 @@ line-length = 79
 select = ["E", "F", "I", "PT", "W", "Q", "SIM"]
 
 [tool.cibuildwheel]
-build-frontend = {name="build", args=["--verbose", "-Csetup-args=--vsenv"]}
+build-frontend = {name="build", args=["--verbose", "-Csetup-args=--vsenv",
+                                      "-Ccompile-args=--verbose"]}
 enable = "pypy cpython-prerelease graalpy"
 skip = "gp3*win*amd64* gp312_250-macos*"
 
