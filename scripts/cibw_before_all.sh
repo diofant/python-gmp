@@ -50,7 +50,7 @@ rm config.guess && mv configfsf.guess config.guess && chmod +x config.guess
 
 ./configure ${CONFIG_ARGS}
 
-make --silent all install
+make all install
 
 cd ..
 
@@ -73,7 +73,7 @@ fi
             --with-gmp=$PREFIX \
             --prefix=$PREFIX
 
-make --silent all install
+make all install
 
 cd ../
 
