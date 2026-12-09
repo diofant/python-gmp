@@ -2,8 +2,9 @@
 
 set -e -x
 
+unset CFLAGS
+
 PREFIX=${PREFIX:-"$(pwd)/.local"}
-CFLAGS=
 CURL_OPTS="--fail --location --retry 4 --connect-timeout 32"
 
 download () {
