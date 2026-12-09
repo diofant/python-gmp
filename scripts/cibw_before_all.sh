@@ -97,7 +97,7 @@ then
 
   ./configure ${CONFIG_ARGS}
 
-  make --silent all install
+  make all install
 
   cd ..
 
@@ -128,7 +128,7 @@ fi
 
 ./configure ${CONFIG_ARGS}
 
-make --silent all install
+make all install
 
 cd ../
 
