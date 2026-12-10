@@ -2,8 +2,9 @@
 
 set -o errexit
 
+unset CFLAGS
+
 PREFIX=${PREFIX:-"$(pwd)/.local"}
-CFLAGS=
 CURL_OPTS="--fail --location --retry 4 --connect-timeout 32"
 
 download () {
@@ -97,7 +98,7 @@ then
 
   ./configure ${CONFIG_ARGS}
 
-  make --silent all install
+  make all install
 
   cd ..
 
@@ -128,7 +129,7 @@ fi
 
 ./configure ${CONFIG_ARGS}
 
-make --silent all install
+make all install
 
 cd ../
 
