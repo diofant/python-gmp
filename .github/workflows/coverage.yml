@@ -70,7 +70,9 @@ jobs:
           path: build/
           merge-multiple: true
       - run: |
+          # genhtml: ERROR: (inconsistent) "/home/runner/work/python-gmp/python-gmp/fmt.c":1156: duplicate function '__format__' starts on line "/home/runner/work/python-gmp/python-gmp/fmt.c":1156 but previous definition started on 1096 while merging build/coverage-graalpy-25.6.5.info.
           genhtml build/coverage*.info --hierarchical \
+            --ignore-errors inconsistent \
             --output-directory build/coverage
       - run: |
           diff-cover build/coverage*.info --fail-under=100 \
