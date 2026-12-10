@@ -67,7 +67,7 @@ select = ["E", "F", "I", "PT", "W", "Q", "SIM"]
 build-frontend = {name="build", args=["--verbose", "-Csetup-args=--vsenv",
                                       "-Ccompile-args=--verbose"]}
 enable = "pypy cpython-prerelease graalpy"
-skip = "gp3*win*amd64* gp312_250-macos*"
+skip = "gp312_* pp311-*"
 
 before-all = "sh scripts/cibw_before_all.sh"
 test-extras = "ci"
