@@ -296,8 +296,11 @@ def test_mpz_interface():
             mpz(with_int(int2(123)))
     with pytest.raises(TypeError):
         mpz(with_int(1j))
-    with pytest.raises(TypeError):
-        mpz(with_int(decimal.Decimal(123)))
+    if platform.python_implementation() != "GraalVM":
+        with pytest.raises(TypeError):
+            mpz(with_int(decimal.Decimal(123)))
+    else:
+        pass  # oracle/graalpython#1440
 
     assert mpz(with_index(123)) == 123
     with pytest.raises(RuntimeError):
