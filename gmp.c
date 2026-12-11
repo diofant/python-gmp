@@ -102,10 +102,13 @@ MPZ_demote(MPZ_Object *u)
 typedef struct {
     MPZ_Object *freelist[MAX_FREELIST_SIZE + 1];
     size_t freelist_size;
+    MPZ_Object *large_freelist[MAX_FREELIST_SIZE + 1];
+    size_t large_freelist_size;
 } gmp_global;
 
 _Thread_local gmp_global global = {
     .freelist_size = 0,
+    .large_freelist_size = 0,
 };
 #endif
 
@@ -116,10 +119,35 @@ Py_LOCAL(MPZ_Object *)
 MPZ_new(void)
 {
     MPZ_Object *res;
+#ifdef ON_CPYTHON
+    bool reuse_large = false;
+#endif
 
 #ifdef ON_CPYTHON
     if (global.freelist_size) {
         res = global.freelist[--global.freelist_size];
+        Py_INCREF((PyObject *)res);
+    }
+    else if (global.large_freelist_size) {
+        res = global.large_freelist[--global.large_freelist_size];
+        reuse_large = true;
+        zz_t *z = MPZ_UNTAG_POINTER(res->value);
+        zz_err ret = zz_set_i64(0, z);
+        /* LCOV_EXCL_START */
+        if (ret) {
+            zz_clear(z);
+            free(z);
+            PyObject_Free(res);
+            if (ret == ZZ_MEM) {
+                PyErr_NoMemory();
+            }
+            else {
+                PyErr_SetString(PyExc_SystemError,
+                                "could not reset cached large integer");
+            }
+            return NULL;
+        }
+        /* LCOV_EXCL_STOP */
         Py_INCREF((PyObject *)res);
     }
     else {
@@ -131,9 +159,30 @@ MPZ_new(void)
 #ifdef ON_CPYTHON
     }
 #endif
+#ifdef ON_CPYTHON
+    if (!reuse_large) {
+        res->value = 0;
+    }
+#else
     res->value = 0;
+#endif
     res->hash = -1;
     return res;
+}
+
+static void
+MPZ_set_small(MPZ_Object *u, int64_t value)
+{
+    if (MPZ_IS_TAGGED(u->value)) {
+        zz_t *z = MPZ_UNTAG_POINTER(u->value);
+        u->value = value;
+        zz_clear(z);
+        free(z);
+    }
+    else {
+        u->value = value;
+    }
+    u->hash = -1;
 }
 
 static const char *MPZ_TAG = "mpz(";
@@ -261,7 +310,7 @@ MPZ_from_int(PyObject *obj)
 
         if (res) {
             if (MPZ_SMALL_MIN <= value && value <= MPZ_SMALL_MAX) {
-                res->value = value;
+                MPZ_set_small(res, value);
             }
             else if (zz_set(value, MPZ_Z(res))) {
                 PyErr_NoMemory(); /* LCOV_EXCL_LINE */
@@ -653,6 +702,18 @@ dealloc(PyObject *self)
     MPZ_demote(u);
 
 #ifdef ON_CPYTHON
+    if (MPZ_CheckExact(self) && MPZ_IS_TAGGED(u->value)
+        && global.large_freelist_size < MAX_FREELIST_SIZE)
+    {
+        zz_t *z = MPZ_UNTAG_POINTER(u->value);
+        size_t max_alloc =
+            (MAX_FREELIST_SIZEOF - sizeof(MPZ_Object) - sizeof(zz_t))
+            / sizeof(zz_digit_t);
+        if (z->alloc >= 0 && (size_t)z->alloc <= max_alloc) {
+            global.large_freelist[global.large_freelist_size++] = u;
+            return;
+        }
+    }
     if (global.freelist_size < MAX_FREELIST_SIZE
         && !MPZ_IS_TAGGED(u->value)
         && MPZ_CheckExact(self))
@@ -1164,7 +1225,7 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
         return NULL;
     }
     /* LCOV_EXCL_STOP */
-    res->value = result;
+    MPZ_set_small(res, result);
     return (PyObject *)res;
 }
 
@@ -1203,7 +1264,7 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
         return NULL;
     }
     /* LCOV_EXCL_STOP */
-    res->value = value;
+    MPZ_set_small(res, value);
     return (PyObject *)res;
 }
 
@@ -1366,8 +1427,8 @@ nb_divmod(PyObject *self, PyObject *other)
             return NULL;
         }
         /* LCOV_EXCL_STOP */
-        q->value = quotient;
-        r->value = remainder;
+        MPZ_set_small(q, quotient);
+        MPZ_set_small(r, remainder);
         PyTuple_SET_ITEM(res, 0, (PyObject *)q);
         PyTuple_SET_ITEM(res, 1, (PyObject *)r);
         return res;
@@ -1652,7 +1713,7 @@ MPZ_small_power(PyObject *base_obj, PyObject *exp_obj, PyObject *modulus)
         return NULL;
     }
     /* LCOV_EXCL_STOP */
-    res->value = result;
+    MPZ_set_small(res, result);
     return (PyObject *)res;
 }
 

@@ -952,6 +952,27 @@ def test_sizeof():
         assert sys.getsizeof(ms) >= i*SIZEOF_DIGIT
 
 
+@pytest.mark.skipif(platform.python_implementation() != "CPython",
+                    reason="large integer freelist is CPython-specific")
+def test_large_freelist():
+    large = mpz(1 << 512)
+    del large
+
+    cached = [mpz(i) for i in range(100)]
+    del cached
+    held = [mpz(i) for i in range(100)]
+    assert mpz(1) + mpz(2) == 3
+    del held
+
+    large = mpz(1 << 1100)
+    del large
+    cached = [mpz(i) for i in range(100)]
+    del cached
+    held = [mpz(1 << (512 + i)) for i in range(100)]
+    reused = mpz(1 << 1200)
+    assert reused == 1 << 1200
+
+
 @given(bigints(), integers(min_value=2, max_value=36))
 def test_digits_bulk(x, base):
     mx = mpz(x)
