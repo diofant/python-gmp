@@ -93,7 +93,9 @@ MPZ_demote(MPZ_Object *u)
     }
 }
 
-#define MPZ_Z(u) MPZ_promote((u))
+#define MPZ_Z(u) \
+    (MPZ_IS_TAGGED((u)->value) \
+     ? MPZ_UNTAG_POINTER((u)->value) : MPZ_promote((u)))
 
 #ifdef ON_CPYTHON
 #  define MAX_FREELIST_SIZE 100
