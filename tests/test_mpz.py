@@ -354,6 +354,9 @@ def test_unary_bulk(x):
 @example(-7, 3)
 @example(7, -3)
 @example((1 << 62) - 1, 2)
+@example((1 << 62) - 1, (1 << 62) - 1)
+@example(-((1 << 62) - 1), (1 << 62) - 1)
+@example(-((1 << 62) - 1), -((1 << 62) - 1))
 def test_binary_bulk(x, y):
     mx = mpz(x)
     my = mpz(y)

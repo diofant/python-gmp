@@ -997,6 +997,59 @@ MPZ_small_mul_fits(int64_t a, int64_t b)
              || (a < 0 && b < 0 && a < MPZ_SMALL_MAX / b));
 }
 
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef __int128 mpz_int128_t;
+__extension__ typedef unsigned __int128 mpz_uint128_t;
+
+static PyObject *
+MPZ_small_mul_from_wide(mpz_int128_t product)
+{
+    mpz_uint128_t bits = (mpz_uint128_t)product;
+    unsigned char bytes[sizeof(product)];
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(bytes, &bits, sizeof(bytes));
+#else
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        bytes[i] = (unsigned char)(bits & 0xff);
+        bits >>= 8;
+    }
+#endif
+
+    MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
+    if (!res) {
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    zz_t *z = MPZ_Z(res);
+    /* LCOV_EXCL_START */
+    if (!z) {
+        Py_DECREF(res);
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    zz_err ret;
+    if (INT64_MIN <= product && product <= INT64_MAX) {
+        ret = zz_set_i64((int64_t)product, z);
+    }
+    else {
+        ret = zz_set_bytes(bytes, sizeof(bytes), true, z);
+    }
+    /* LCOV_EXCL_START */
+    if (ret) {
+        Py_DECREF(res);
+        if (ret == ZZ_MEM) {
+            return PyErr_NoMemory();
+        }
+        PyErr_SetString(PyExc_SystemError, "could not construct wide product");
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    return (PyObject *)res;
+}
+#endif
+
 static PyObject *
 MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
 {
@@ -1017,11 +1070,22 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
             result = a - b;
             break;
         case MPZ_FAST_MUL:
+#if defined(__SIZEOF_INT128__)
+            {
+                mpz_int128_t product = (mpz_int128_t)a * b;
+                if (MPZ_SMALL_MIN <= product && product <= MPZ_SMALL_MAX) {
+                    result = (int64_t)product;
+                    break;
+                }
+                return MPZ_small_mul_from_wide(product);
+            }
+#else
             if (!MPZ_small_mul_fits(a, b)) {
                 return NULL;
             }
             result = a * b;
             break;
+#endif
         case MPZ_FAST_FLOORDIV:
         case MPZ_FAST_MOD:
             if (!b) {
