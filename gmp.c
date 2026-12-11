@@ -54,17 +54,21 @@ MPZ_promote(MPZ_Object *u)
 
     zz_t *z = malloc(sizeof(zz_t));
 
+    /* LCOV_EXCL_START */
     if (!z || zz_init(z)) {
         free(z);
         PyErr_NoMemory();
         return NULL;
     }
+    /* LCOV_EXCL_STOP */
+    /* LCOV_EXCL_START */
     if (zz_set(u->value, z)) {
         zz_clear(z);
         free(z);
         PyErr_NoMemory();
         return NULL;
     }
+    /* LCOV_EXCL_STOP */
     u->value = MPZ_TAG_POINTER(z);
     u->hash = -1;
     return z;
@@ -1078,9 +1082,11 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
                 }
             }
             break;
+        /* LCOV_EXCL_START */
         case MPZ_FAST_NONE:
         default:
             return NULL;
+        /* LCOV_EXCL_STOP */
     }
 
     if (result < MPZ_SMALL_MIN || result > MPZ_SMALL_MAX) {
@@ -1088,9 +1094,11 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
     }
 
     MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
     if (!res) {
         return NULL;
     }
+    /* LCOV_EXCL_STOP */
     res->value = result;
     return (PyObject *)res;
 }
@@ -1115,17 +1123,21 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
         case MPZ_FAST_INVERT:
             value = ~value;
             break;
+        /* LCOV_EXCL_START */
         default:
             return NULL;
+        /* LCOV_EXCL_STOP */
     }
     if (value < MPZ_SMALL_MIN || value > MPZ_SMALL_MAX) {
         return NULL;
     }
 
     MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
     if (!res) {
         return NULL;
     }
+    /* LCOV_EXCL_STOP */
     res->value = value;
     return (PyObject *)res;
 }
@@ -1275,12 +1287,14 @@ nb_divmod(PyObject *self, PyObject *other)
         MPZ_Object *q = MPZ_new();
         MPZ_Object *r = MPZ_new();
         PyObject *res = PyTuple_New(2);
+        /* LCOV_EXCL_START */
         if (!q || !r || !res) {
             Py_XDECREF(q);
             Py_XDECREF(r);
             Py_XDECREF(res);
             return NULL;
         }
+        /* LCOV_EXCL_STOP */
         q->value = quotient;
         r->value = remainder;
         PyTuple_SET_ITEM(res, 0, (PyObject *)q);
@@ -1548,9 +1562,11 @@ MPZ_small_power(PyObject *base_obj, PyObject *exp_obj, PyObject *modulus)
     }
 
     MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
     if (!res) {
         return NULL;
     }
+    /* LCOV_EXCL_STOP */
     res->value = result;
     return (PyObject *)res;
 }

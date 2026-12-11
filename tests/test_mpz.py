@@ -310,6 +310,9 @@ def test_hash_caching():
     mx = mpz(123)
     assert hash(mx) == 123
     assert hash(mx) == 123  # in cache
+    assert hash(mpz(-1)) == -2
+    assert abs(mpz(-7)) == 7
+    assert ~mpz((1 << 62) - 1) == -(1 << 62)
 
 
 @given(bigints())
@@ -317,6 +320,7 @@ def test_hash_caching():
 @example(-1)
 @example(-2)
 @example(123)
+@example(-7)
 @example(-((1 << 62) - 1))
 @example((1 << 62) - 1)
 @example(75424656551107706)
