@@ -93,9 +93,7 @@ MPZ_demote(MPZ_Object *u)
     }
 }
 
-#define MPZ_Z(u) \
-    (MPZ_IS_TAGGED((u)->value) \
-     ? MPZ_UNTAG_POINTER((u)->value) : MPZ_promote((u)))
+#define MPZ_Z(u) MPZ_promote((u))
 
 #ifdef ON_CPYTHON
 #  define MAX_FREELIST_SIZE 100
@@ -342,20 +340,21 @@ MPZ_to_int(MPZ_Object *u)
     if (!MPZ_IS_TAGGED(u->value)) {
         return PyLong_FromInt64(u->value);
     }
-    if (zz_get(MPZ_Z(u), &value) == ZZ_OK) {
+    zz_t *z = MPZ_UNTAG_POINTER(u->value);
+    if (zz_get(z, &value) == ZZ_OK) {
         return PyLong_FromInt64(value);
     }
 
 #if PY_VERSION_HEX > 0x030E00B0
-    size_t size = (size_t)MPZ_Z(u)->size + 1;
+    size_t size = (size_t)z->size + 1;
     unsigned char *buf = malloc(8*size);
 
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    zz_get_bytes(MPZ_Z(u), 8*size, true, &buf);
+    zz_get_bytes(z, 8*size, true, &buf);
 
-    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(MPZ_Z(u)) + 8)/8,
+    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(z) + 8)/8,
                                            Py_ASNATIVEBYTES_LITTLE_ENDIAN);
 
     free(buf);
@@ -363,12 +362,12 @@ MPZ_to_int(MPZ_Object *u)
 #else
     size_t len;
 
-    (void)zz_sizeinbase(MPZ_Z(u), 32, &len);
-    len += zz_isneg(MPZ_Z(u));
+    (void)zz_sizeinbase(z, 32, &len);
+    len += zz_isneg(z);
 
     char *buf = malloc(len + 1);
 
-    if (zz_get_str(MPZ_Z(u), 32, buf)) {
+    if (zz_get_str(z, 32, buf)) {
         /* LCOV_EXCL_START */
         free(buf);
         return PyErr_NoMemory();
@@ -888,11 +887,11 @@ hash(PyObject *self)
         return -1; /* LCOV_EXCL_LINE */
     }
     assert((int64_t)INT64_MAX > pyhash_modulus);
-    (void)zz_rem(MPZ_Z(u), (int64_t)pyhash_modulus, &w);
+    (void)zz_rem(MPZ_UNTAG_POINTER(u->value), (int64_t)pyhash_modulus, &w);
     assert(sizeof(Py_hash_t) == 8);
     (void)zz_get(&w, (int64_t *)&hash);
     zz_clear(&w);
-    if (zz_isneg(MPZ_Z(u)) && hash) {
+    if (zz_isneg(MPZ_UNTAG_POINTER(u->value)) && hash) {
         hash = -(pyhash_modulus - hash);
     }
     if (hash == -1) {
@@ -1157,6 +1156,12 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
                                                                 \
         CHECK_OPv2(u, self);                                    \
         CHECK_OPv2(v, other);                                   \
+        zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)                 \
+                        ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) \
+                     : NULL;                                    \
+        zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)                 \
+                        ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) \
+                     : NULL;                                    \
         res = MPZ_new();                                        \
         if (!res) {                                             \
             goto end;                                           \
@@ -1166,14 +1171,14 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
                                                                 \
         if (u) {                                                \
             if (v) {                                            \
-                ret = zz_##suff(MPZ_Z(u), MPZ_Z(v), MPZ_Z(res));         \
+                ret = zz_##suff(uz, vz, MPZ_Z(res));           \
             }                                                   \
             else {                                              \
-                ret = zz_##suff(MPZ_Z(u), ival, MPZ_Z(res));          \
+                ret = zz_##suff(uz, ival, MPZ_Z(res));          \
             }                                                   \
         }                                                       \
         else {                                                  \
-            ret = zz_##suff(ival, MPZ_Z(v), MPZ_Z(res));              \
+            ret = zz_##suff(ival, vz, MPZ_Z(res));              \
         }                                                       \
         if (ret) {                                              \
             Py_CLEAR(res);                                      \
@@ -1314,6 +1319,10 @@ nb_divmod(PyObject *self, PyObject *other)
     CHECK_OP_INTv2(u, self);
     CHECK_OP_INTv2(v, other);
 
+    zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)
+                    ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) : NULL;
+    zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)
+                    ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) : NULL;
     MPZ_Object *q = MPZ_new();
     MPZ_Object *r = MPZ_new();
 
@@ -1329,14 +1338,14 @@ nb_divmod(PyObject *self, PyObject *other)
 
     if (u) {
         if (v) {
-            ret = zz_div(MPZ_Z(u), MPZ_Z(v), MPZ_Z(q), MPZ_Z(r));
+            ret = zz_div(uz, vz, MPZ_Z(q), MPZ_Z(r));
         }
         else {
-            ret = zz_div(MPZ_Z(u), ival, MPZ_Z(q), MPZ_Z(r));
+            ret = zz_div(uz, ival, MPZ_Z(q), MPZ_Z(r));
         }
     }
     else {
-        ret = zz_div(ival, MPZ_Z(v), MPZ_Z(q), MPZ_Z(r));
+        ret = zz_div(ival, vz, MPZ_Z(q), MPZ_Z(r));
     }
     if (ret) {
         Py_DECREF(q);
@@ -1446,6 +1455,12 @@ numbers:
                                                                 \
         CHECK_OP_INTv2(u, self);                                \
         CHECK_OP_INTv2(v, other);                               \
+        zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)                 \
+                        ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) \
+                     : NULL;                                    \
+        zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)                 \
+                        ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) \
+                     : NULL;                                    \
         res = MPZ_new();                                        \
         if (!res) {                                             \
             goto end;                                           \
@@ -1455,14 +1470,14 @@ numbers:
                                                                 \
         if (u) {                                                \
             if (v) {                                            \
-                ret = zz_##suff(MPZ_Z(u), MPZ_Z(v), MPZ_Z(res));         \
+                ret = zz_##suff(uz, vz, MPZ_Z(res));           \
             }                                                   \
             else {                                              \
-                ret = zz_##suff(MPZ_Z(u), ival, MPZ_Z(res));          \
+                ret = zz_##suff(uz, ival, MPZ_Z(res));          \
             }                                                   \
         }                                                       \
         else {                                                  \
-            ret = zz_##suff(ival, MPZ_Z(v), MPZ_Z(res));              \
+            ret = zz_##suff(ival, vz, MPZ_Z(res));              \
         }                                                       \
         if (ret) {                                              \
             /* LCOV_EXCL_START */                               \
@@ -1501,11 +1516,15 @@ numbers:
                                                                 \
         CHECK_OP_INT(u, self);                                  \
         CHECK_OP_INT(v, other);                                 \
+        zz_t *uz = MPZ_IS_TAGGED(u->value)                      \
+                 ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u);      \
+        zz_t *vz = MPZ_IS_TAGGED(v->value)                      \
+                 ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v);      \
         res = MPZ_new();                                        \
                                                                 \
         zz_err ret = ZZ_OK;                                     \
                                                                 \
-        if (res && (ret = zz_##suff(MPZ_Z(u), MPZ_Z(v), MPZ_Z(res)))) {  \
+        if (res && (ret = zz_##suff(uz, vz, MPZ_Z(res)))) {     \
             /* LCOV_EXCL_START */                               \
             Py_CLEAR(res);                                      \
             if (ret == ZZ_VAL) {                                \
@@ -2024,7 +2043,7 @@ __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
         len = 8;
     }
     else {
-        len = 8*((Py_ssize_t)MPZ_Z(u)->size + 1);
+        len = 8*((Py_ssize_t)MPZ_UNTAG_POINTER(u->value)->size + 1);
     }
 
     return Py_BuildValue("N(N)",
@@ -2039,7 +2058,7 @@ __sizeof__(PyObject *self, PyObject *Py_UNUSED(args))
 
     size_t size = sizeof(MPZ_Object);
     if (MPZ_IS_TAGGED(u->value)) {
-        size += zz_sizeof(MPZ_Z(u));
+        size += zz_sizeof(MPZ_UNTAG_POINTER(u->value));
     }
     return PyLong_FromSize_t(size);
 }
