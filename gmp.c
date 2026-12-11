@@ -178,15 +178,7 @@ MPZ_new_large(void)
 static void
 MPZ_set_small(MPZ_Object *u, int64_t value)
 {
-    if (MPZ_IS_TAGGED(u->value)) {
-        zz_t *z = MPZ_UNTAG_POINTER(u->value);
-        u->value = value;
-        zz_clear(z);
-        free(z);
-    }
-    else {
-        u->value = value;
-    }
+    u->value = value;
     u->hash = -1;
 }
 
