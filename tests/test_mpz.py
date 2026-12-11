@@ -971,6 +971,7 @@ def test_large_freelist():
     held = [mpz(1 << (512 + i)) for i in range(100)]
     reused = mpz(1 << 1200)
     assert reused == 1 << 1200
+    del held
 
 
 @given(bigints(), integers(min_value=2, max_value=36))
