@@ -310,6 +310,9 @@ def test_hash_caching():
     mx = mpz(123)
     assert hash(mx) == 123
     assert hash(mx) == 123  # in cache
+    assert hash(mpz(-1)) == -2
+    assert abs(mpz(-7)) == 7
+    assert ~mpz((1 << 62) - 1) == -(1 << 62)
 
 
 @given(bigints())
@@ -317,6 +320,9 @@ def test_hash_caching():
 @example(-1)
 @example(-2)
 @example(123)
+@example(-7)
+@example(-((1 << 62) - 1))
+@example((1 << 62) - 1)
 @example(75424656551107706)
 @example(1284673497348563845623546741523784516734143215346712)
 @example(65869376547959985897597359)
@@ -343,6 +349,14 @@ def test_unary_bulk(x):
 @example(0, -1)
 @example(-1, 2)
 @example(0, 0)
+@example((1 << 62) - 1, 1)
+@example(-((1 << 62) - 1), -1)
+@example(-7, 3)
+@example(7, -3)
+@example((1 << 62) - 1, 2)
+@example((1 << 62) - 1, (1 << 62) - 1)
+@example(-((1 << 62) - 1), (1 << 62) - 1)
+@example(-((1 << 62) - 1), -((1 << 62) - 1))
 def test_binary_bulk(x, y):
     mx = mpz(x)
     my = mpz(y)
@@ -361,6 +375,7 @@ def test_binary_bulk(x, y):
 @example(1, -(1<<67))
 @example(-2, -1)
 @example(2, -1)
+@example(2605460856, 2605460856)
 def test_binary_commutative(x, y):
     mx = mpz(x)
     my = mpz(y)
@@ -423,6 +438,10 @@ def test_mul_distributivity(x, y, z):
 @example(1, -1)
 @example(12, 0)
 @example(12, -5)
+@example((1 << 62) - 1, 1)
+@example(-((1 << 62) - 1), -1)
+@example(-7, 3)
+@example(7, -3)
 def test_divmod_bulk(x, y):
     mx = mpz(x)
     my = mpz(y)
@@ -551,6 +570,9 @@ def test_truediv_errors():
 @example(-1, 123)
 @example(123, 321)
 @example(-56, 321)
+@example(2, 10)
+@example(-2, 11)
+@example(2, 62)
 @example(10**1000, -1)
 @example(10, -10**1000)
 def test_power_bulk(x, y):
@@ -665,6 +687,8 @@ def test_power_errors():
 @given(bigints(), integers(min_value=0, max_value=12345))
 @example(18446744073709551618, 64)
 @example(1, 1<<128)
+@example((1 << 62) - 1, 1)
+@example(-((1 << 62) - 1), 2)
 @example(90605555449081991889354259339521952450308780844225461, 64)
 def test_lshift(x, y):
     mx = mpz(x)
@@ -687,6 +711,8 @@ def test_lshift(x, y):
 @given(bigints(), bigints(min_value=0))
 @example(1, 1<<78)
 @example(-1, 1<<128)
+@example((1 << 62) - 1, 1)
+@example(-((1 << 62) - 1), 2)
 @example(-340282366920938463444927863358058659840, 64)
 @example(-514220174162876888173427869549172032807104958010493707296440352, 206)
 @example(-6277101735386680763495507056286727952638980837032266301441, 128)
@@ -925,6 +951,28 @@ def test_sizeof():
     for i in [1, 20, 300]:
         ms = mpz(1 << i*BITS_PER_DIGIT)
         assert sys.getsizeof(ms) >= i*SIZEOF_DIGIT
+
+
+@pytest.mark.skipif(platform.python_implementation() != "CPython",
+                    reason="large integer freelist is CPython-specific")
+def test_large_freelist():
+    large = mpz(1 << 512)
+    del large
+
+    cached = [mpz(i) for i in range(100)]
+    del cached
+    held = [mpz(i) for i in range(100)]
+    assert mpz(1) + mpz(2) == 3
+    del held
+
+    large = mpz(1 << 1100)
+    del large
+    cached = [mpz(i) for i in range(100)]
+    del cached
+    held = [mpz(1 << (512 + i)) for i in range(100)]
+    reused = mpz(1 << 1200)
+    assert reused == 1 << 1200
+    del held
 
 
 @given(bigints(), integers(min_value=2, max_value=36))
