@@ -2394,7 +2394,7 @@ insert_from_end_inplace(char *str, Py_ssize_t n, char c)
 }
 
 Py_LOCAL(PyObject *)
-MPZ_format(const MPZ_Object *value, const IntFormatSpec *format)
+MPZ_format(MPZ_Object *value, const IntFormatSpec *format)
 {
     size_t n_total;
     bool negative = zz_isneg(MPZ_Z(value));
