@@ -375,6 +375,7 @@ def test_binary_bulk(x, y):
 @example(1, -(1<<67))
 @example(-2, -1)
 @example(2, -1)
+@example(2605460856, 2605460856)
 def test_binary_commutative(x, y):
     mx = mpz(x)
     my = mpz(y)

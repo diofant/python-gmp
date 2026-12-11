@@ -119,35 +119,10 @@ Py_LOCAL(MPZ_Object *)
 MPZ_new(void)
 {
     MPZ_Object *res;
-#ifdef ON_CPYTHON
-    bool reuse_large = false;
-#endif
 
 #ifdef ON_CPYTHON
     if (global.freelist_size) {
         res = global.freelist[--global.freelist_size];
-        Py_INCREF((PyObject *)res);
-    }
-    else if (global.large_freelist_size) {
-        res = global.large_freelist[--global.large_freelist_size];
-        reuse_large = true;
-        zz_t *z = MPZ_UNTAG_POINTER(res->value);
-        zz_err ret = zz_set_i64(0, z);
-        /* LCOV_EXCL_START */
-        if (ret) {
-            zz_clear(z);
-            free(z);
-            PyObject_Free(res);
-            if (ret == ZZ_MEM) {
-                PyErr_NoMemory();
-            }
-            else {
-                PyErr_SetString(PyExc_SystemError,
-                                "could not reset cached large integer");
-            }
-            return NULL;
-        }
-        /* LCOV_EXCL_STOP */
         Py_INCREF((PyObject *)res);
     }
     else {
@@ -159,12 +134,42 @@ MPZ_new(void)
 #ifdef ON_CPYTHON
     }
 #endif
-#ifdef ON_CPYTHON
-    if (!reuse_large) {
-        res->value = 0;
-    }
-#else
     res->value = 0;
+    res->hash = -1;
+    return res;
+}
+
+Py_LOCAL(MPZ_Object *)
+MPZ_new_large(void)
+{
+    MPZ_Object *res;
+
+#ifdef ON_CPYTHON
+    if (global.large_freelist_size) {
+        res = global.large_freelist[--global.large_freelist_size];
+        zz_t *z = MPZ_UNTAG_POINTER(res->value);
+        (void)zz_set_i64(0, z);
+        Py_INCREF((PyObject *)res);
+    }
+    else {
+#endif
+        res = PyObject_New(MPZ_Object, &MPZ_Type);
+        if (!res) {
+            return NULL; /* LCOV_EXCL_LINE */
+        }
+
+        zz_t *z = malloc(sizeof(zz_t));
+
+        if (!z || zz_init(z)) {
+            /* LCOV_EXCL_START */
+            free(z);
+            PyErr_NoMemory();
+            return NULL;
+            /* LCOV_EXCL_STOP */
+        }
+        res->value = MPZ_TAG_POINTER(z);
+#ifdef ON_CPYTHON
+    }
 #endif
     res->hash = -1;
     return res;
@@ -706,10 +711,7 @@ dealloc(PyObject *self)
         && global.large_freelist_size < MAX_FREELIST_SIZE)
     {
         zz_t *z = MPZ_UNTAG_POINTER(u->value);
-        size_t max_alloc =
-            (MAX_FREELIST_SIZEOF - sizeof(MPZ_Object) - sizeof(zz_t))
-            / sizeof(zz_digit_t);
-        if (z->alloc >= 0 && (size_t)z->alloc <= max_alloc) {
+        if (zz_sizeof(z) <= MAX_FREELIST_SIZEOF) {
             global.large_freelist[global.large_freelist_size++] = u;
             return;
         }
@@ -1077,36 +1079,23 @@ MPZ_small_mul_from_wide(mpz_int128_t product)
     }
 #endif
 
-    MPZ_Object *res = MPZ_new();
-    /* LCOV_EXCL_START */
+    MPZ_Object *res = MPZ_new_large();
     if (!res) {
-        return NULL;
+        return NULL; /* LCOV_EXCL_LINE */
     }
-    /* LCOV_EXCL_STOP */
-    zz_t *z = MPZ_Z(res);
-    /* LCOV_EXCL_START */
-    if (!z) {
-        Py_DECREF(res);
-        return NULL;
-    }
-    /* LCOV_EXCL_STOP */
-    zz_err ret;
-    if (INT64_MIN <= product && product <= INT64_MAX) {
-        ret = zz_set_i64((int64_t)product, z);
-    }
-    else {
-        ret = zz_set_bytes(bytes, sizeof(bytes), true, z);
-    }
-    /* LCOV_EXCL_START */
+
+    zz_err ret = zz_set_bytes(bytes, sizeof(bytes), true, MPZ_Z(res));
+
     if (ret) {
+        /* LCOV_EXCL_START */
         Py_DECREF(res);
         if (ret == ZZ_MEM) {
             return PyErr_NoMemory();
         }
         PyErr_SetString(PyExc_SystemError, "could not construct wide product");
         return NULL;
+        /* LCOV_EXCL_STOP */
     }
-    /* LCOV_EXCL_STOP */
     return (PyObject *)res;
 }
 #endif
@@ -1287,7 +1276,7 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
         zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)                 \
                         ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) \
                      : NULL;                                    \
-        res = MPZ_new();                                        \
+        res = MPZ_new_large();                                        \
         if (!res) {                                             \
             goto end;                                           \
         }                                                       \
