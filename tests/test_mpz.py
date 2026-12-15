@@ -442,6 +442,7 @@ def test_mul_distributivity(x, y, z):
 @example(-((1 << 62) - 1), -1)
 @example(-7, 3)
 @example(7, -3)
+@example(8646911284551352321, -576460752303423488)
 def test_divmod_bulk(x, y):
     mx = mpz(x)
     my = mpz(y)
