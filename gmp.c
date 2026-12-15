@@ -8,13 +8,92 @@
 typedef struct {
     PyObject_HEAD
     Py_hash_t hash;
-    zz_t z;
+    int64_t value;
 } MPZ_Object;
 
 extern PyTypeObject MPZ_Type;
 
 #define MPZ_CheckExact(u) Py_IS_TYPE((u), &MPZ_Type)
 #define MPZ_Check(u) PyObject_TypeCheck((u), &MPZ_Type)
+
+#define MPZ_BITS (CHAR_BIT * (Py_ssize_t)sizeof(int64_t))
+#define MPZ_SMALL_BITCOUNT_MAX (MPZ_BITS - 2)
+#define MPZ_SMALL_MIN (-((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1)))
+#define MPZ_SMALL_MAX ((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1))
+
+#define MPZ_IS_TAGGED(x) (((int64_t)(x) >> MPZ_SMALL_BITCOUNT_MAX) == INT64_C(1))
+#define MPZ_TAG_POINTER(x) \
+    ((int64_t)((intptr_t)(x) >> 2) | (INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX))
+#define MPZ_UNTAG_POINTER(x) ((zz_t *)((intptr_t)(x) << 2))
+
+typedef enum {
+    MPZ_FAST_NONE,
+    MPZ_FAST_ADD,
+    MPZ_FAST_SUB,
+    MPZ_FAST_MUL,
+    MPZ_FAST_FLOORDIV,
+    MPZ_FAST_MOD,
+    MPZ_FAST_AND,
+    MPZ_FAST_OR,
+    MPZ_FAST_XOR,
+    MPZ_FAST_LSHIFT,
+    MPZ_FAST_RSHIFT,
+    MPZ_FAST_NEG,
+    MPZ_FAST_ABS,
+    MPZ_FAST_INVERT,
+} mpz_fast_op;
+
+static PyObject *MPZ_small_unary(PyObject *self, mpz_fast_op op);
+
+static zz_t *
+MPZ_promote(MPZ_Object *u)
+{
+    if (MPZ_IS_TAGGED(u->value)) {
+        return MPZ_UNTAG_POINTER(u->value);
+    }
+
+    zz_t *z = malloc(sizeof(zz_t));
+
+    /* LCOV_EXCL_START */
+    if (!z || zz_init(z)) {
+        free(z);
+        PyErr_NoMemory();
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    /* LCOV_EXCL_START */
+    if (zz_set(u->value, z)) {
+        zz_clear(z);
+        free(z);
+        PyErr_NoMemory();
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    u->value = MPZ_TAG_POINTER(z);
+    u->hash = -1;
+    return z;
+}
+
+static void
+MPZ_demote(MPZ_Object *u)
+{
+    if (!MPZ_IS_TAGGED(u->value)) {
+        return;
+    }
+
+    zz_t *z = MPZ_UNTAG_POINTER(u->value);
+    int64_t value = 0;
+
+    if (zz_get(z, &value) == ZZ_OK
+        && MPZ_SMALL_MIN <= value && value <= MPZ_SMALL_MAX)
+    {
+        u->value = value;
+        zz_clear(z);
+        free(z);
+    }
+}
+
+#define MPZ_Z(u) MPZ_promote((u))
 
 #ifdef ON_CPYTHON
 #  define MAX_FREELIST_SIZE 100
@@ -23,10 +102,13 @@ extern PyTypeObject MPZ_Type;
 typedef struct {
     MPZ_Object *freelist[MAX_FREELIST_SIZE + 1];
     size_t freelist_size;
+    MPZ_Object *large_freelist[MAX_FREELIST_SIZE + 1];
+    size_t large_freelist_size;
 } gmp_global;
 
 _Thread_local gmp_global global = {
     .freelist_size = 0,
+    .large_freelist_size = 0,
 };
 #endif
 
@@ -41,7 +123,6 @@ MPZ_new(void)
 #ifdef ON_CPYTHON
     if (global.freelist_size) {
         res = global.freelist[--global.freelist_size];
-        (void)zz_set(0, &res->z);
         Py_INCREF((PyObject *)res);
     }
     else {
@@ -50,14 +131,55 @@ MPZ_new(void)
         if (!res) {
             return NULL; /* LCOV_EXCL_LINE */
         }
-        if (zz_init(&res->z)) {
-            return (MPZ_Object *)PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+#ifdef ON_CPYTHON
+    }
+#endif
+    res->value = 0;
+    res->hash = -1;
+    return res;
+}
+
+Py_LOCAL(MPZ_Object *)
+MPZ_new_large(void)
+{
+    MPZ_Object *res;
+
+#ifdef ON_CPYTHON
+    if (global.large_freelist_size) {
+        res = global.large_freelist[--global.large_freelist_size];
+        zz_t *z = MPZ_UNTAG_POINTER(res->value);
+        (void)zz_set_i64(0, z);
+        Py_INCREF((PyObject *)res);
+    }
+    else {
+#endif
+        res = PyObject_New(MPZ_Object, &MPZ_Type);
+        if (!res) {
+            return NULL; /* LCOV_EXCL_LINE */
         }
+
+        zz_t *z = malloc(sizeof(zz_t));
+
+        if (!z || zz_init(z)) {
+            /* LCOV_EXCL_START */
+            free(z);
+            PyErr_NoMemory();
+            return NULL;
+            /* LCOV_EXCL_STOP */
+        }
+        res->value = MPZ_TAG_POINTER(z);
 #ifdef ON_CPYTHON
     }
 #endif
     res->hash = -1;
     return res;
+}
+
+static void
+MPZ_set_small(MPZ_Object *u, int64_t value)
+{
+    u->value = value;
+    u->hash = -1;
 }
 
 static const char *MPZ_TAG = "mpz(";
@@ -66,9 +188,20 @@ Py_LOCAL(PyObject *)
 MPZ_to_str(MPZ_Object *u, int base, bool tag)
 {
     size_t len = 0;
-    bool negative = zz_isneg(&u->z);
+    if ((base < 2 || base > 36)) {
+        PyErr_SetString(PyExc_ValueError,
+                        "mpz base must be >= 2 and <= 36");
+        return NULL;
+    }
+    if (!MPZ_IS_TAGGED(u->value) && base == 10) {
+        if (tag) {
+            return PyUnicode_FromFormat("mpz(%lld)", (long long)u->value);
+        }
+        return PyUnicode_FromFormat("%lld", (long long)u->value);
+    }
+    bool negative = zz_isneg(MPZ_Z(u));
 
-    if (zz_sizeinbase(&u->z, base, &len)) {
+    if (zz_sizeinbase(MPZ_Z(u), base, &len)) {
         PyErr_SetString(PyExc_ValueError,
                         "mpz base must be >= 2 and <= 36");
         return NULL;
@@ -89,7 +222,7 @@ MPZ_to_str(MPZ_Object *u, int base, bool tag)
         p += strlen(MPZ_TAG);
     }
 
-    zz_err ret = zz_get_str(&u->z, base, p);
+    zz_err ret = zz_get_str(MPZ_Z(u), base, p);
 
     if (ret) {
         /* LCOV_EXCL_START */
@@ -124,7 +257,7 @@ MPZ_from_str(PyObject *obj, int base)
         return NULL; /* LCOV_EXCL_LINE */
     }
 
-    zz_err ret = zz_set_str(str, base, &res->z);
+    zz_err ret = zz_set_str(str, base, MPZ_Z(res));
 
     if (ret == ZZ_MEM) {
         /* LCOV_EXCL_START */
@@ -153,6 +286,7 @@ MPZ_from_str(PyObject *obj, int base)
         }
         return NULL;
     }
+    MPZ_demote(res);
     return res;
 }
 
@@ -171,8 +305,13 @@ MPZ_from_int(PyObject *obj)
 
         MPZ_Object *res = MPZ_new();
 
-        if (res && zz_set(value, &res->z)) {
-            PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+        if (res) {
+            if (MPZ_SMALL_MIN <= value && value <= MPZ_SMALL_MAX) {
+                MPZ_set_small(res, value);
+            }
+            else if (zz_set(value, MPZ_Z(res))) {
+                PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+            }
         }
         return res;
     }
@@ -208,7 +347,7 @@ free:
         goto free; /* LCOV_EXCL_LINE */
     }
 
-    zz_err ret = zz_set_bytes(buf, (size_t)len*8, true, &res->z);
+    zz_err ret = zz_set_bytes(buf, (size_t)len*8, true, MPZ_Z(res));
 
     free(buf);
     if (ret) {
@@ -221,6 +360,7 @@ free:
         return NULL;
         /* LCOV_EXCL_STOP */
     }
+    MPZ_demote(res);
     return res;
 #else
     PyObject *str = PyNumber_ToBase(obj, 16);
@@ -243,20 +383,24 @@ MPZ_to_int(MPZ_Object *u)
 {
     int64_t value;
 
-    if (zz_get(&u->z, &value) == ZZ_OK) {
+    if (!MPZ_IS_TAGGED(u->value)) {
+        return PyLong_FromInt64(u->value);
+    }
+    zz_t *z = MPZ_UNTAG_POINTER(u->value);
+    if (zz_get(z, &value) == ZZ_OK) {
         return PyLong_FromInt64(value);
     }
 
 #if PY_VERSION_HEX > 0x030E00B0
-    size_t size = (size_t)u->z.size + 1;
+    size_t size = (size_t)z->size + 1;
     unsigned char *buf = malloc(8*size);
 
     if (!buf) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
-    zz_get_bytes(&u->z, 8*size, true, &buf);
+    zz_get_bytes(z, 8*size, true, &buf);
 
-    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(&u->z) + 8)/8,
+    PyObject *res = PyLong_FromNativeBytes(buf, (zz_bitlen(z) + 8)/8,
                                            Py_ASNATIVEBYTES_LITTLE_ENDIAN);
 
     free(buf);
@@ -264,12 +408,12 @@ MPZ_to_int(MPZ_Object *u)
 #else
     size_t len;
 
-    (void)zz_sizeinbase(&u->z, 32, &len);
-    len += zz_isneg(&u->z);
+    (void)zz_sizeinbase(z, 32, &len);
+    len += zz_isneg(z);
 
     char *buf = malloc(len + 1);
 
-    if (zz_get_str(&u->z, 32, buf)) {
+    if (zz_get_str(z, 32, buf)) {
         /* LCOV_EXCL_START */
         free(buf);
         return PyErr_NoMemory();
@@ -306,7 +450,7 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
     }
 
     unsigned char *buf = (unsigned char *)PyBytes_AsString(bytes);
-    zz_err ret = zz_get_bytes(&u->z, (size_t)len, is_signed, &buf);
+    zz_err ret = zz_get_bytes(MPZ_Z(u), (size_t)len, is_signed, &buf);
 
     if (ret == ZZ_OK) {
         if (is_big && len) {
@@ -315,14 +459,14 @@ MPZ_to_bytes(MPZ_Object *u, Py_ssize_t len, int is_big, int is_signed)
         return bytes;
     }
     if (ret == ZZ_BUF) {
-        if (zz_isneg(&u->z) && !is_signed) {
+        if (zz_isneg(MPZ_Z(u)) && !is_signed) {
             PyErr_SetString(PyExc_OverflowError,
                             "can't convert negative mpz to unsigned");
         }
         else {
 #if (PY_VERSION_HEX < 0x030D08F0 || (PY_VERSION_HEX >= 0x030E0000 \
                                      && PY_VERSION_HEX < 0x030E00C3))
-            if (!len && zz_cmp(&u->z, -1) == ZZ_EQ) {
+            if (!len && zz_cmp(MPZ_Z(u), -1) == ZZ_EQ) {
                 return bytes;
             }
 #endif
@@ -379,7 +523,7 @@ MPZ_from_bytes(PyObject *obj, int is_big, int is_signed)
         /* LCOV_EXCL_STOP */
     }
 
-    zz_err ret = zz_set_bytes(buf, (size_t)len, is_signed, &res->z);
+    zz_err ret = zz_set_bytes(buf, (size_t)len, is_signed, MPZ_Z(res));
 
     Py_DECREF(bytes);
     if (is_big) {
@@ -396,6 +540,7 @@ MPZ_from_bytes(PyObject *obj, int is_big, int is_signed)
         return NULL;
         /* LCOV_EXCL_STOP */
     }
+    MPZ_demote(res);
     return res;
 }
 
@@ -522,12 +667,13 @@ new(PyTypeObject *type, PyObject *args, PyObject *keywds)
             return NULL;
             /* LCOV_EXCL_STOP */
         }
-        if (zz_init(&newobj->z) || zz_pos(&tmp->z, &newobj->z)) {
+        if (zz_pos(MPZ_Z(tmp), MPZ_Z(newobj))) {
             /* LCOV_EXCL_START */
             Py_DECREF(tmp);
             return PyErr_NoMemory();
             /* LCOV_EXCL_STOP */
         }
+        MPZ_demote(newobj);
         Py_DECREF(tmp);
         return (PyObject *)newobj;
     }
@@ -550,10 +696,20 @@ Py_LOCAL(void)
 dealloc(PyObject *self)
 {
     MPZ_Object *u = (MPZ_Object *)self;
+    MPZ_demote(u);
 
 #ifdef ON_CPYTHON
+    if (MPZ_CheckExact(self) && MPZ_IS_TAGGED(u->value)
+        && global.large_freelist_size < MAX_FREELIST_SIZE)
+    {
+        zz_t *z = MPZ_UNTAG_POINTER(u->value);
+        if (zz_sizeof(z) <= MAX_FREELIST_SIZEOF) {
+            global.large_freelist[global.large_freelist_size++] = u;
+            return;
+        }
+    }
     if (global.freelist_size < MAX_FREELIST_SIZE
-        && zz_sizeof(&u->z) <= MAX_FREELIST_SIZEOF
+        && !MPZ_IS_TAGGED(u->value)
         && MPZ_CheckExact(self))
     {
         global.freelist[global.freelist_size++] = u;
@@ -568,7 +724,11 @@ dealloc(PyObject *self)
         else {
             tp_free = PyType_GetSlot(Py_TYPE(self), Py_tp_free);
         }
-        zz_clear(&u->z);
+        if (MPZ_IS_TAGGED(u->value)) {
+            zz_t *z = MPZ_UNTAG_POINTER(u->value);
+            zz_clear(z);
+            free(z);
+        }
         tp_free(self);
 #ifdef ON_CPYTHON
     }
@@ -621,7 +781,7 @@ to_float(PyObject *self)
 {
     double d;
     MPZ_Object *u = (MPZ_Object *)self;
-    zz_err ret = zz_get(&u->z, &d);
+    zz_err ret = zz_get(MPZ_Z(u), &d);
 
     if (ret == ZZ_BUF) {
         PyErr_SetString(PyExc_OverflowError,
@@ -645,6 +805,8 @@ PyLong_AsInt64AndOverflow(PyObject *obj, int *error)
     }
     return (int64_t)value;
 }
+
+static bool MPZ_small_value(PyObject *obj, int64_t *value);
 
 #define Number_Check(op) (PyFloat_Check((op)) || PyComplex_Check((op)))
 
@@ -693,13 +855,25 @@ richcompare(PyObject *self, PyObject *other, int op)
     MPZ_Object *u = (MPZ_Object *)self, *v = NULL;
     zz_ord r;
     int64_t ival = 0;
+    int64_t x, y;
+
+    if (MPZ_small_value(self, &x) && MPZ_small_value(other, &y)) {
+        switch (op) {
+            case Py_LT: return PyBool_FromLong(x < y);
+            case Py_LE: return PyBool_FromLong(x <= y);
+            case Py_GT: return PyBool_FromLong(x > y);
+            case Py_GE: return PyBool_FromLong(x >= y);
+            case Py_EQ: return PyBool_FromLong(x == y);
+            case Py_NE: return PyBool_FromLong(x != y);
+        }
+    }
 
     CHECK_OPv2(v, other);
     if (v) {
-        r = zz_cmp(&u->z, &v->z);
+        r = zz_cmp(MPZ_Z(u), MPZ_Z(v));
     }
     else {
-        r = zz_cmp(&u->z, ival);
+        r = zz_cmp(MPZ_Z(u), ival);
     }
     switch (op) {
         case Py_LT:
@@ -748,17 +922,31 @@ hash(PyObject *self)
         return hash;
     }
 
+    if (!MPZ_IS_TAGGED(u->value)) {
+        hash = u->value % pyhash_modulus;
+        if (hash == -1) {
+            hash = -2;
+        }
+#ifdef Py_GIL_DISABLED
+        atomic_store_explicit((_Atomic(Py_hash_t) *)&u->hash,
+                              hash, memory_order_relaxed);
+#else
+        u->hash = hash;
+#endif
+        return hash;
+    }
+
     zz_t w;
 
     if (zz_init(&w)) {
         return -1; /* LCOV_EXCL_LINE */
     }
     assert((int64_t)INT64_MAX > pyhash_modulus);
-    (void)zz_rem(&u->z, (int64_t)pyhash_modulus, &w);
+    (void)zz_rem(MPZ_UNTAG_POINTER(u->value), (int64_t)pyhash_modulus, &w);
     assert(sizeof(Py_hash_t) == 8);
     (void)zz_get(&w, (int64_t *)&hash);
     zz_clear(&w);
-    if (zz_isneg(&u->z) && hash) {
+    if (zz_isneg(MPZ_UNTAG_POINTER(u->value)) && hash) {
         hash = -(pyhash_modulus - hash);
     }
     if (hash == -1) {
@@ -773,10 +961,16 @@ hash(PyObject *self)
 #endif
 }
 
-#define UNOP(suff, func)                                       \
+#define UNOP(suff, func, fastop)                                \
     Py_LOCAL(PyObject *)                                       \
     func(PyObject *self)                                       \
     {                                                          \
+        if (fastop != MPZ_FAST_NONE) {                         \
+            PyObject *fast_result = MPZ_small_unary(self, fastop); \
+            if (fast_result || PyErr_Occurred()) {             \
+                return fast_result;                            \
+            }                                                  \
+        }                                                      \
         MPZ_Object *u = (MPZ_Object *)self;                    \
         MPZ_Object *res = MPZ_new();                           \
                                                                \
@@ -784,7 +978,7 @@ hash(PyObject *self)
             return NULL;                                       \
         }                                                      \
                                                                \
-        zz_err ret = zz_##suff(&u->z, &res->z);                \
+        zz_err ret = zz_##suff(MPZ_Z(u), MPZ_Z(res));                \
                                                                \
         if (ret) {                                             \
             Py_CLEAR(res);                                     \
@@ -796,13 +990,16 @@ hash(PyObject *self)
                 PyErr_NoMemory();                              \
             }                                                  \
         }                                                      \
+        else {                                                 \
+            MPZ_demote(res);                                  \
+        }                                                      \
         return (PyObject *)res;                                \
     }
 
-UNOP(pos, plus)
-UNOP(neg, nb_negative)
-UNOP(abs, nb_absolute)
-UNOP(invert, nb_invert) /* may overflow */
+UNOP(pos, plus, MPZ_FAST_NONE)
+UNOP(neg, nb_negative, MPZ_FAST_NEG)
+UNOP(abs, nb_absolute, MPZ_FAST_ABS)
+UNOP(invert, nb_invert, MPZ_FAST_INVERT) /* may overflow */
 
 Py_LOCAL(PyObject *)
 to_int(PyObject *self)
@@ -813,19 +1010,265 @@ to_int(PyObject *self)
 Py_LOCAL(int)
 to_bool(PyObject *self)
 {
-    return !zz_iszero(&((MPZ_Object *)self)->z);
+    MPZ_Object *u = (MPZ_Object *)self;
+    if (!MPZ_IS_TAGGED(u->value)) {
+        return u->value != 0;
+    }
+    return !zz_iszero(MPZ_Z(u));
 }
 
-#define BINOP(suff, slot)                                       \
+static bool
+MPZ_small_value(PyObject *obj, int64_t *value)
+{
+    if (MPZ_Check(obj)) {
+        MPZ_Object *u = (MPZ_Object *)obj;
+        if (!MPZ_IS_TAGGED(u->value)) {
+            *value = u->value;
+            return true;
+        }
+        return false;
+    }
+    if (PyLong_Check(obj)) {
+        int error;
+        int64_t v = PyLong_AsInt64AndOverflow(obj, &error);
+        if (error || (v == -1 && PyErr_Occurred())
+            || v < MPZ_SMALL_MIN || v > MPZ_SMALL_MAX)
+        {
+            return false;
+        }
+        *value = v;
+        return true;
+    }
+    return false;
+}
+
+static bool
+MPZ_small_mul_fits(int64_t a, int64_t b)
+{
+    return !a || !b
+        || !((a > 0 && b > 0 && a > MPZ_SMALL_MAX / b)
+             || (a > 0 && b < 0 && b < MPZ_SMALL_MIN / a)
+             || (a < 0 && b > 0 && a < MPZ_SMALL_MIN / b)
+             || (a < 0 && b < 0 && a < MPZ_SMALL_MAX / b));
+}
+
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef __int128 mpz_int128_t;
+__extension__ typedef unsigned __int128 mpz_uint128_t;
+
+static PyObject *
+MPZ_small_mul_from_wide(mpz_int128_t product)
+{
+    mpz_uint128_t bits = (mpz_uint128_t)product;
+    unsigned char bytes[sizeof(product)];
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(bytes, &bits, sizeof(bytes));
+#else
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        bytes[i] = (unsigned char)(bits & 0xff);
+        bits >>= 8;
+    }
+#endif
+
+    MPZ_Object *res = MPZ_new_large();
+    if (!res) {
+        return NULL; /* LCOV_EXCL_LINE */
+    }
+
+    zz_err ret = zz_set_bytes(bytes, sizeof(bytes), true, MPZ_Z(res));
+
+    if (ret) {
+        /* LCOV_EXCL_START */
+        Py_DECREF(res);
+        if (ret == ZZ_MEM) {
+            return PyErr_NoMemory();
+        }
+        PyErr_SetString(PyExc_SystemError, "could not construct wide product");
+        return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+    return (PyObject *)res;
+}
+#endif
+
+static PyObject *
+MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
+{
+    int64_t a, b, result;
+
+    if (op == MPZ_FAST_NONE
+        || !MPZ_small_value(left, &a)
+        || !MPZ_small_value(right, &b))
+    {
+        return NULL;
+    }
+
+    switch (op) {
+        case MPZ_FAST_ADD:
+            result = a + b;
+            break;
+        case MPZ_FAST_SUB:
+            result = a - b;
+            break;
+        case MPZ_FAST_MUL:
+#if defined(__SIZEOF_INT128__)
+            {
+                mpz_int128_t product = (mpz_int128_t)a * b;
+                if (MPZ_SMALL_MIN <= product && product <= MPZ_SMALL_MAX) {
+                    result = (int64_t)product;
+                    break;
+                }
+                return MPZ_small_mul_from_wide(product);
+            }
+#else
+            if (!MPZ_small_mul_fits(a, b)) {
+                return NULL;
+            }
+            result = a * b;
+            break;
+#endif
+        case MPZ_FAST_FLOORDIV:
+        case MPZ_FAST_MOD:
+            if (!b) {
+                return NULL;
+            }
+            result = a % b;
+            if (result && ((a < 0) != (b < 0))) {
+                result += b;
+                if (op == MPZ_FAST_FLOORDIV) {
+                    result = a / b - 1;
+                }
+            }
+            else if (op == MPZ_FAST_FLOORDIV) {
+                result = a / b;
+            }
+            break;
+        case MPZ_FAST_AND:
+            result = a & b;
+            break;
+        case MPZ_FAST_OR:
+            result = a | b;
+            break;
+        case MPZ_FAST_XOR:
+            result = a ^ b;
+            break;
+        case MPZ_FAST_LSHIFT:
+            if (b < 0 || a == 0) {
+                if (b < 0) {
+                    return NULL;
+                }
+                result = 0;
+                break;
+            }
+            if (b >= MPZ_SMALL_BITCOUNT_MAX) {
+                return NULL;
+            }
+            else {
+                int64_t scale = INT64_C(1) << b;
+                if (a > MPZ_SMALL_MAX / scale
+                    || a < MPZ_SMALL_MIN / scale)
+                {
+                    return NULL;
+                }
+                result = a * scale;
+            }
+            break;
+        case MPZ_FAST_RSHIFT:
+            if (b < 0) {
+                return NULL;
+            }
+            if (b >= MPZ_SMALL_BITCOUNT_MAX) {
+                result = a < 0 ? -1 : 0;
+            }
+            else {
+                int64_t scale = INT64_C(1) << b;
+                result = a / scale;
+                if (a < 0 && a % scale) {
+                    result--;
+                }
+            }
+            break;
+        /* LCOV_EXCL_START */
+        case MPZ_FAST_NONE:
+        default:
+            return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+
+    if (result < MPZ_SMALL_MIN || result > MPZ_SMALL_MAX) {
+        return NULL;
+    }
+
+    MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
+    if (!res) {
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    MPZ_set_small(res, result);
+    return (PyObject *)res;
+}
+
+static PyObject *
+MPZ_small_unary(PyObject *self, mpz_fast_op op)
+{
+    if (!MPZ_Check(self) || MPZ_IS_TAGGED(((MPZ_Object *)self)->value)) {
+        return NULL;
+    }
+
+    int64_t value = ((MPZ_Object *)self)->value;
+    switch (op) {
+        case MPZ_FAST_NEG:
+            value = -value;
+            break;
+        case MPZ_FAST_ABS:
+            if (value < 0) {
+                value = -value;
+            }
+            break;
+        case MPZ_FAST_INVERT:
+            value = ~value;
+            break;
+        /* LCOV_EXCL_START */
+        default:
+            return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+    if (value < MPZ_SMALL_MIN || value > MPZ_SMALL_MAX) {
+        return NULL;
+    }
+
+    MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
+    if (!res) {
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    MPZ_set_small(res, value);
+    return (PyObject *)res;
+}
+
+#define BINOP_WITH_FAST(suff, slot, fastop)                     \
     Py_LOCAL(PyObject *)                                        \
     nb_##suff(PyObject *self, PyObject *other)                  \
     {                                                           \
+        PyObject *fast_result = MPZ_small_binary(self, other, fastop); \
+        if (fast_result || PyErr_Occurred()) {                  \
+            return fast_result;                                 \
+        }                                                       \
         MPZ_Object *u = NULL, *v = NULL, *res = NULL;           \
         int64_t ival = 0;                                       \
                                                                 \
         CHECK_OPv2(u, self);                                    \
         CHECK_OPv2(v, other);                                   \
-        res = MPZ_new();                                        \
+        zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)                 \
+                        ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) \
+                     : NULL;                                    \
+        zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)                 \
+                        ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) \
+                     : NULL;                                    \
+        res = MPZ_new_large();                                        \
         if (!res) {                                             \
             goto end;                                           \
         }                                                       \
@@ -834,14 +1277,14 @@ to_bool(PyObject *self)
                                                                 \
         if (u) {                                                \
             if (v) {                                            \
-                ret = zz_##suff(&u->z, &v->z, &res->z);         \
+                ret = zz_##suff(uz, vz, MPZ_Z(res));           \
             }                                                   \
             else {                                              \
-                ret = zz_##suff(&u->z, ival, &res->z);          \
+                ret = zz_##suff(uz, ival, MPZ_Z(res));          \
             }                                                   \
         }                                                       \
         else {                                                  \
-            ret = zz_##suff(ival, &v->z, &res->z);              \
+            ret = zz_##suff(ival, vz, MPZ_Z(res));              \
         }                                                       \
         if (ret) {                                              \
             Py_CLEAR(res);                                      \
@@ -856,6 +1299,9 @@ to_bool(PyObject *self)
             else {                                              \
                 PyErr_NoMemory();                               \
             }                                                   \
+        }                                                       \
+        else {                                                  \
+            MPZ_demote(res);                                    \
         }                                                       \
     end:                                                        \
         Py_XDECREF((PyObject *)u);                              \
@@ -896,13 +1342,16 @@ to_bool(PyObject *self)
         return rf;                                              \
     }
 
-BINOP(add, PyNumber_Add)
-BINOP(sub, PyNumber_Subtract)
-BINOP(mul, PyNumber_Multiply)
+#define BINOP(suff, slot, fastop) \
+    BINOP_WITH_FAST(suff, slot, fastop)
+
+BINOP(add, PyNumber_Add, MPZ_FAST_ADD)
+BINOP(sub, PyNumber_Subtract, MPZ_FAST_SUB)
+BINOP(mul, PyNumber_Multiply, MPZ_FAST_MUL)
 
 /* can't overflow */
-BINOP(quo, PyNumber_FloorDivide)
-BINOP(rem, PyNumber_Remainder)
+BINOP(quo, PyNumber_FloorDivide, MPZ_FAST_FLOORDIV)
+BINOP(rem, PyNumber_Remainder, MPZ_FAST_MOD)
 
 #define CHECK_OP_INT(u, a)              \
     if (MPZ_Check(a)) {                 \
@@ -938,6 +1387,34 @@ BINOP(rem, PyNumber_Remainder)
 Py_LOCAL(PyObject *)
 nb_divmod(PyObject *self, PyObject *other)
 {
+    int64_t a, b;
+
+    if (MPZ_small_value(self, &a) && MPZ_small_value(other, &b) && b) {
+        int64_t quotient = a / b;
+        int64_t remainder = a % b;
+        if (remainder && ((a < 0) != (b < 0))) {
+            quotient--;
+            remainder += b;
+        }
+
+        MPZ_Object *q = MPZ_new();
+        MPZ_Object *r = MPZ_new();
+        PyObject *res = PyTuple_New(2);
+        /* LCOV_EXCL_START */
+        if (!q || !r || !res) {
+            Py_XDECREF(q);
+            Py_XDECREF(r);
+            Py_XDECREF(res);
+            return NULL;
+        }
+        /* LCOV_EXCL_STOP */
+        MPZ_set_small(q, quotient);
+        MPZ_set_small(r, remainder);
+        PyTuple_SET_ITEM(res, 0, (PyObject *)q);
+        PyTuple_SET_ITEM(res, 1, (PyObject *)r);
+        return res;
+    }
+
     PyObject *res = PyTuple_New(2);
     MPZ_Object *u = NULL, *v = NULL;
     int64_t ival = 0;
@@ -948,6 +1425,10 @@ nb_divmod(PyObject *self, PyObject *other)
     CHECK_OP_INTv2(u, self);
     CHECK_OP_INTv2(v, other);
 
+    zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)
+                    ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) : NULL;
+    zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)
+                    ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) : NULL;
     MPZ_Object *q = MPZ_new();
     MPZ_Object *r = MPZ_new();
 
@@ -963,14 +1444,14 @@ nb_divmod(PyObject *self, PyObject *other)
 
     if (u) {
         if (v) {
-            ret = zz_div(&u->z, &v->z, &q->z, &r->z);
+            ret = zz_div(uz, vz, MPZ_Z(q), MPZ_Z(r));
         }
         else {
-            ret = zz_div(&u->z, ival, &q->z, &r->z);
+            ret = zz_div(uz, ival, MPZ_Z(q), MPZ_Z(r));
         }
     }
     else {
-        ret = zz_div(ival, &v->z, &q->z, &r->z);
+        ret = zz_div(ival, vz, MPZ_Z(q), MPZ_Z(r));
     }
     if (ret) {
         Py_DECREF(q);
@@ -985,6 +1466,8 @@ nb_divmod(PyObject *self, PyObject *other)
     }
     Py_XDECREF(u);
     Py_XDECREF(v);
+    MPZ_demote(q);
+    MPZ_demote(r);
     (void)PyTuple_SetItem(res, 0, (PyObject *)q);
     (void)PyTuple_SetItem(res, 1, (PyObject *)r);
     return res;
@@ -1008,7 +1491,7 @@ nb_truediv(PyObject *self, PyObject *other)
 
     double d;
 
-    zz_err ret = zz_truediv(&u->z, &v->z, &d);
+    zz_err ret = zz_truediv(MPZ_Z(u), MPZ_Z(v), &d);
 
     if (ret == ZZ_OK) {
         res = PyFloat_FromDouble(d);
@@ -1065,15 +1548,25 @@ numbers:
     return res;
 }
 
-#define BINOP_INT_MIXED(suff)                                   \
+#define BINOP_INT_MIXED(suff, fastop)                           \
     Py_LOCAL(PyObject *)                                        \
     nb_##suff(PyObject *self, PyObject *other)                  \
     {                                                           \
+        PyObject *fast_result = MPZ_small_binary(self, other, fastop); \
+        if (fast_result || PyErr_Occurred()) {                  \
+            return fast_result;                                 \
+        }                                                       \
         MPZ_Object *u = NULL, *v = NULL, *res = NULL;           \
         int64_t ival = 0;                                       \
                                                                 \
         CHECK_OP_INTv2(u, self);                                \
         CHECK_OP_INTv2(v, other);                               \
+        zz_t *uz = u ? (MPZ_IS_TAGGED(u->value)                 \
+                        ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u)) \
+                     : NULL;                                    \
+        zz_t *vz = v ? (MPZ_IS_TAGGED(v->value)                 \
+                        ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v)) \
+                     : NULL;                                    \
         res = MPZ_new();                                        \
         if (!res) {                                             \
             goto end;                                           \
@@ -1083,14 +1576,14 @@ numbers:
                                                                 \
         if (u) {                                                \
             if (v) {                                            \
-                ret = zz_##suff(&u->z, &v->z, &res->z);         \
+                ret = zz_##suff(uz, vz, MPZ_Z(res));           \
             }                                                   \
             else {                                              \
-                ret = zz_##suff(&u->z, ival, &res->z);          \
+                ret = zz_##suff(uz, ival, MPZ_Z(res));          \
             }                                                   \
         }                                                       \
         else {                                                  \
-            ret = zz_##suff(ival, &v->z, &res->z);              \
+            ret = zz_##suff(ival, vz, MPZ_Z(res));              \
         }                                                       \
         if (ret) {                                              \
             /* LCOV_EXCL_START */                               \
@@ -1108,25 +1601,36 @@ numbers:
             }                                                   \
             /* LCOV_EXCL_STOP */                                \
         }                                                       \
+        else {                                                  \
+            MPZ_demote(res);                                    \
+        }                                                       \
     end:                                                        \
         Py_XDECREF((PyObject *)u);                              \
         Py_XDECREF((PyObject *)v);                              \
         return (PyObject *)res;                                 \
     }
 
-#define BINOP_INT(suff)                                         \
+#define BINOP_INT(suff, fastop)                                 \
     Py_LOCAL(PyObject *)                                        \
     nb_##suff(PyObject *self, PyObject *other)                  \
     {                                                           \
+        PyObject *fast_result = MPZ_small_binary(self, other, fastop); \
+        if (fast_result || PyErr_Occurred()) {                  \
+            return fast_result;                                 \
+        }                                                       \
         MPZ_Object *u = NULL, *v = NULL, *res = NULL;           \
                                                                 \
         CHECK_OP_INT(u, self);                                  \
         CHECK_OP_INT(v, other);                                 \
+        zz_t *uz = MPZ_IS_TAGGED(u->value)                      \
+                 ? MPZ_UNTAG_POINTER(u->value) : MPZ_Z(u);      \
+        zz_t *vz = MPZ_IS_TAGGED(v->value)                      \
+                 ? MPZ_UNTAG_POINTER(v->value) : MPZ_Z(v);      \
         res = MPZ_new();                                        \
                                                                 \
         zz_err ret = ZZ_OK;                                     \
                                                                 \
-        if (res && (ret = zz_##suff(&u->z, &v->z, &res->z))) {  \
+        if (res && (ret = zz_##suff(uz, vz, MPZ_Z(res)))) {     \
             /* LCOV_EXCL_START */                               \
             Py_CLEAR(res);                                      \
             if (ret == ZZ_VAL) {                                \
@@ -1148,22 +1652,67 @@ numbers:
         return (PyObject *)res;                                 \
     }
 
-BINOP_INT_MIXED(and)
-BINOP_INT_MIXED(or)
-BINOP_INT_MIXED(xor)
-BINOP_INT(lshift)
-BINOP_INT(rshift)
+BINOP_INT_MIXED(and, MPZ_FAST_AND)
+BINOP_INT_MIXED(or, MPZ_FAST_OR)
+BINOP_INT_MIXED(xor, MPZ_FAST_XOR)
+BINOP_INT(lshift, MPZ_FAST_LSHIFT)
+BINOP_INT(rshift, MPZ_FAST_RSHIFT)
+
+static PyObject *
+MPZ_small_power(PyObject *base_obj, PyObject *exp_obj, PyObject *modulus)
+{
+    int64_t base, exponent;
+
+    if (!Py_IsNone(modulus)
+        || !MPZ_small_value(base_obj, &base)
+        || !MPZ_small_value(exp_obj, &exponent)
+        || exponent < 0)
+    {
+        return NULL;
+    }
+
+    int64_t result = 1;
+    while (exponent) {
+        if (exponent & 1) {
+            if (!MPZ_small_mul_fits(result, base)) {
+                return NULL;
+            }
+            result *= base;
+        }
+        exponent >>= 1;
+        if (exponent) {
+            if (!MPZ_small_mul_fits(base, base)) {
+                return NULL;
+            }
+            base *= base;
+        }
+    }
+
+    MPZ_Object *res = MPZ_new();
+    /* LCOV_EXCL_START */
+    if (!res) {
+        return NULL;
+    }
+    /* LCOV_EXCL_STOP */
+    MPZ_set_small(res, result);
+    return (PyObject *)res;
+}
 
 Py_LOCAL(PyObject *)
 power(PyObject *self, PyObject *other, PyObject *modulus)
 {
+    PyObject *fast_result = MPZ_small_power(self, other, modulus);
+    if (fast_result || PyErr_Occurred()) {
+        return fast_result;
+    }
+
     MPZ_Object *res = NULL;
     MPZ_Object *u = NULL, *v = NULL;
 
     CHECK_OP(u, self);
     CHECK_OP(v, other);
     if (Py_IsNone(modulus)) {
-        if (zz_isneg(&v->z)) {
+        if (zz_isneg(MPZ_Z(v))) {
             PyObject *uf, *vf, *resf;
 
             uf = to_float((PyObject *)u);
@@ -1189,14 +1738,14 @@ power(PyObject *self, PyObject *other, PyObject *modulus)
 
         uint64_t exp;
 
-        if (zz_get(&v->z, &exp)) {
+        if (zz_get(MPZ_Z(v), &exp)) {
             PyErr_SetString(PyExc_OverflowError,
                             "too many digits in integer");
         }
         else {
             res = MPZ_new();
             if (res) {
-                zz_err ret = zz_pow(&u->z, exp, &res->z);
+                zz_err ret = zz_pow(MPZ_Z(u), exp, MPZ_Z(res));
 
                 if (ret) {
                     Py_CLEAR(res);
@@ -1222,7 +1771,7 @@ power(PyObject *self, PyObject *other, PyObject *modulus)
         zz_err ret = ZZ_OK;
 
         res = MPZ_new();
-        if (!res || (ret = zz_powm(&u->z, &v->z, &w->z, &res->z))) {
+        if (!res || (ret = zz_powm(MPZ_Z(u), MPZ_Z(v), MPZ_Z(w), MPZ_Z(res)))) {
             /* LCOV_EXCL_START */
             if (ret == ZZ_VAL) {
                 PyErr_SetString(PyExc_ValueError,
@@ -1312,7 +1861,7 @@ get_one(PyObject *Py_UNUSED(self), void *Py_UNUSED(args))
 {
     MPZ_Object *res = MPZ_new();
 
-    if (res && zz_set(1, &res->z)) {
+    if (res && zz_set(1, MPZ_Z(res))) {
         PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
     return (PyObject *)res;
@@ -1340,7 +1889,7 @@ Py_LOCAL(PyObject *)
 bit_length(PyObject *self, PyObject *Py_UNUSED(args))
 {
     MPZ_Object *u = (MPZ_Object *)self;
-    zz_digit_t digit = zz_bitlen(&u->z);
+    zz_digit_t digit = zz_bitlen(MPZ_Z(u));
 
     return PyLong_FromUnsignedLongLong(digit);
 }
@@ -1349,7 +1898,7 @@ Py_LOCAL(PyObject *)
 bit_count(PyObject *self, PyObject *Py_UNUSED(args))
 {
     MPZ_Object *u = (MPZ_Object *)self;
-    zz_bitcnt_t count = zz_bitcnt(&u->z);
+    zz_bitcnt_t count = zz_bitcnt(MPZ_Z(u));
 
     return PyLong_FromUnsignedLongLong(count);
 }
@@ -1530,7 +2079,7 @@ noop:
     if (!ndigits) {
         return NULL;
     }
-    if (!zz_isneg(&ndigits->z)) {
+    if (!zz_isneg(MPZ_Z(ndigits))) {
         Py_DECREF(ndigits);
         goto noop;
     }
@@ -1538,14 +2087,14 @@ noop:
     zz_t divisor;
     uint64_t exp;
 
-    (void)zz_neg(&ndigits->z, &ndigits->z);
+    (void)zz_neg(MPZ_Z(ndigits), MPZ_Z(ndigits));
     if (zz_init(&divisor) || zz_set(10, &divisor)) {
         /* LCOV_EXCL_START */
         zz_clear(&divisor);
         return PyErr_NoMemory();
         /* LCOV_EXCL_STOP */
     }
-    if (zz_get(&ndigits->z, &exp)) {
+    if (zz_get(MPZ_Z(ndigits), &exp)) {
         zz_clear(&divisor);
         goto overflow;
     }
@@ -1573,7 +2122,7 @@ overflow:
         return NULL;
         /* LCOV_EXCL_STOP */
     }
-    if (zz_divnear(&u->z, &divisor, NULL, &res->z)) {
+    if (zz_divnear(MPZ_Z(u), &divisor, NULL, MPZ_Z(res))) {
         /* LCOV_EXCL_START */
         zz_clear(&divisor);
         Py_DECREF(res);
@@ -1581,7 +2130,7 @@ overflow:
         /* LCOV_EXCL_STOP */
     }
     zz_clear(&divisor);
-    if (zz_sub(&u->z, &res->z, &res->z)) {
+    if (zz_sub(MPZ_Z(u), MPZ_Z(res), MPZ_Z(res))) {
         /* LCOV_EXCL_START */
         Py_DECREF(res);
         return PyErr_NoMemory();
@@ -1594,10 +2143,18 @@ Py_LOCAL(PyObject *)
 __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
 {
     MPZ_Object *u = (MPZ_Object *)self;
+    Py_ssize_t len;
+
+    if (!MPZ_IS_TAGGED(u->value)) {
+        len = 8;
+    }
+    else {
+        len = 8*((Py_ssize_t)MPZ_UNTAG_POINTER(u->value)->size + 1);
+    }
 
     return Py_BuildValue("N(N)",
                          PyObject_GetAttrString(self, "_from_bytes"),
-                         MPZ_to_bytes(u, 8*(u->z.size + 1), 0, 1));
+                         MPZ_to_bytes(u, len, 0, 1));
 }
 
 Py_LOCAL(PyObject *)
@@ -1605,8 +2162,11 @@ __sizeof__(PyObject *self, PyObject *Py_UNUSED(args))
 {
     MPZ_Object *u = (MPZ_Object *)self;
 
-    return PyLong_FromSize_t(sizeof(MPZ_Object) - sizeof(zz_t)
-                             + zz_sizeof(&u->z));
+    size_t size = sizeof(MPZ_Object);
+    if (MPZ_IS_TAGGED(u->value)) {
+        size += zz_sizeof(MPZ_UNTAG_POINTER(u->value));
+    }
+    return PyLong_FromSize_t(size);
 }
 
 Py_LOCAL_INLINE(PyObject *)
@@ -1977,20 +2537,20 @@ insert_from_end_inplace(char *str, Py_ssize_t n, char c)
 }
 
 Py_LOCAL(PyObject *)
-MPZ_format(const MPZ_Object *value, const IntFormatSpec *format)
+MPZ_format(MPZ_Object *value, const IntFormatSpec *format)
 {
     size_t n_total;
-    bool negative = zz_isneg(&value->z);
+    bool negative = zz_isneg(MPZ_Z(value));
     IntFieldWidths spec;
 
     /* n_total will be exact, unless base = 10.  Then it could
        be 1 too big. */
-    (void)zz_sizeinbase(&value->z, format->base, &n_total);
+    (void)zz_sizeinbase(MPZ_Z(value), format->base, &n_total);
     n_total = (size_t)calc_number_widths(negative, n_total, format, &spec);
 
     char *buf = malloc(n_total + 1), *p = buf;
 
-    if (buf == NULL || zz_get_str(&value->z, format->base, buf)) {
+    if (buf == NULL || zz_get_str(MPZ_Z(value), format->base, buf)) {
         /* LCOV_EXCL_START */
         free(buf);
         return PyErr_NoMemory();
@@ -2214,11 +2774,11 @@ gmp_gcd(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs)
         MPZ_Object *arg;
 
         CHECK_OP_INT(arg, args[i]);
-        if (zz_cmp(&res->z, 1) == ZZ_EQ) {
+        if (zz_cmp(MPZ_Z(res), 1) == ZZ_EQ) {
             Py_DECREF(arg);
             continue;
         }
-        if (zz_gcdext(&res->z, &arg->z, &res->z, NULL, NULL)) {
+        if (zz_gcdext(MPZ_Z(res), MPZ_Z(arg), MPZ_Z(res), NULL, NULL)) {
             /* LCOV_EXCL_START */
             Py_DECREF(res);
             Py_DECREF(arg);
@@ -2254,7 +2814,7 @@ gmp_gcdext(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs)
     CHECK_OP_INT(u, args[0]);
     CHECK_OP_INT(v, args[1]);
 
-    zz_err ret = zz_gcdext(&u->z, &v->z, &g->z, &s->z, &t->z);
+    zz_err ret = zz_gcdext(MPZ_Z(u), MPZ_Z(v), MPZ_Z(g), MPZ_Z(s), MPZ_Z(t));
 
     Py_DECREF(u);
     Py_DECREF(v);
@@ -2281,19 +2841,19 @@ gmp_lcm(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs)
 {
     MPZ_Object *res = MPZ_new();
 
-    if (!res || zz_set(1, &res->z)) {
+    if (!res || zz_set(1, MPZ_Z(res))) {
         return PyErr_NoMemory(); /* LCOV_EXCL_LINE */
     }
     for (Py_ssize_t i = 0; i < nargs; i++) {
         MPZ_Object *arg;
 
         CHECK_OP_INT(arg, args[i]);
-        if (zz_cmp(&res->z, 0) == ZZ_EQ) {
+        if (zz_cmp(MPZ_Z(res), 0) == ZZ_EQ) {
             Py_DECREF(arg);
             continue;
         }
 
-        zz_err ret = zz_lcm(&res->z, &arg->z, &res->z);
+        zz_err ret = zz_lcm(MPZ_Z(res), MPZ_Z(arg), MPZ_Z(res));
 
         if (ret) {
             /* LCOV_EXCL_START */
@@ -2325,7 +2885,7 @@ gmp_isqrt(PyObject *Py_UNUSED(module), PyObject *n)
     }
     CHECK_OP_INT(u, n);
 
-    zz_err ret = zz_sqrtrem(&u->z, &root->z, NULL);
+    zz_err ret = zz_sqrtrem(MPZ_Z(u), MPZ_Z(root), NULL);
 
     Py_DECREF(u);
     if (ret == ZZ_OK) {
@@ -2358,7 +2918,7 @@ gmp_isqrt_rem(PyObject *Py_UNUSED(module), PyObject *n)
     }
     CHECK_OP_INT(u, n);
 
-    zz_err ret = zz_sqrtrem(&u->z, &root->z, &rem->z);
+    zz_err ret = zz_sqrtrem(MPZ_Z(u), MPZ_Z(root), MPZ_Z(rem));
 
     Py_DECREF(u);
     if (ret == ZZ_OK) {
@@ -2386,7 +2946,7 @@ gmp_fac(PyObject *Py_UNUSED(module), PyObject *n)
         return NULL; /* LCOV_EXCL_LINE */
     }
     CHECK_OP_INT(u, n);
-    if (zz_isneg(&u->z)) {
+    if (zz_isneg(MPZ_Z(u))) {
         PyErr_SetString(PyExc_ValueError,
                         "fac() not defined for negative values");
         goto err;
@@ -2394,7 +2954,7 @@ gmp_fac(PyObject *Py_UNUSED(module), PyObject *n)
 
     uint64_t x;
 
-    if (zz_get(&u->z, &x)) {
+    if (zz_get(MPZ_Z(u), &x)) {
 overflow:
         PyErr_Format(PyExc_OverflowError,
                      "fac() argument should not exceed %ld",
@@ -2403,7 +2963,7 @@ overflow:
     }
     Py_DECREF((PyObject *)u);
 
-    zz_err ret = zz_fac((zz_digit_t)x, &res->z);
+    zz_err ret = zz_fac((zz_digit_t)x, MPZ_Z(res));
 
     if (ret) {
         /* LCOV_EXCL_START */
@@ -2436,7 +2996,7 @@ gmp_comb(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs)
     }
     CHECK_OP_INT(u, args[0]);
     CHECK_OP_INT(v, args[1]);
-    if (zz_isneg(&u->z) || zz_isneg(&v->z)) {
+    if (zz_isneg(MPZ_Z(u)) || zz_isneg(MPZ_Z(v))) {
         PyErr_SetString(PyExc_ValueError,
                         "comb() not defined for negative values");
         goto err;
@@ -2444,7 +3004,7 @@ gmp_comb(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs)
 
     uint64_t n, k;
 
-    if (zz_get(&u->z, &n) || zz_get(&v->z, &k)) {
+    if (zz_get(MPZ_Z(u), &n) || zz_get(MPZ_Z(v), &k)) {
 overflow:
         PyErr_Format(PyExc_OverflowError,
                      "comb() arguments should not exceed %ld",
@@ -2454,7 +3014,7 @@ overflow:
     Py_DECREF((PyObject *)u);
     Py_DECREF((PyObject *)v);
 
-    zz_err ret = zz_bin(n, k, &res->z);
+    zz_err ret = zz_bin(n, k, MPZ_Z(res));
 
     if (ret) {
         /* LCOV_EXCL_START */
@@ -2490,7 +3050,7 @@ gmp_perm(PyObject *module, PyObject *const *args, Py_ssize_t nargs)
     }
     CHECK_OP_INT(u, args[0]);
     CHECK_OP_INT(v, args[1]);
-    if (zz_isneg(&u->z) || zz_isneg(&v->z)) {
+    if (zz_isneg(MPZ_Z(u)) || zz_isneg(MPZ_Z(v))) {
         PyErr_SetString(PyExc_ValueError,
                         "perm() not defined for negative values");
         goto err;
@@ -2498,7 +3058,7 @@ gmp_perm(PyObject *module, PyObject *const *args, Py_ssize_t nargs)
 
     uint64_t n, k;
 
-    if (zz_get(&u->z, &n) || zz_get(&v->z, &k)) {
+    if (zz_get(MPZ_Z(u), &n) || zz_get(MPZ_Z(v), &k)) {
 overflow:
         PyErr_Format(PyExc_OverflowError,
                      "perm() arguments should not exceed %ld",
@@ -2520,10 +3080,10 @@ overflow:
         /* LCOV_EXCL_STOP */
     }
 
-    zz_err ret = zz_fac((zz_digit_t)n, &res->z);
+    zz_err ret = zz_fac((zz_digit_t)n, MPZ_Z(res));
 
-    if (ret || zz_fac((zz_digit_t)(n - k), &den->z)
-        || zz_quo(&res->z, &den->z, &res->z))
+    if (ret || zz_fac((zz_digit_t)(n - k), MPZ_Z(den))
+        || zz_quo(MPZ_Z(res), MPZ_Z(den), MPZ_Z(res)))
     {
         /* LCOV_EXCL_START */
         Py_DECREF(den);
@@ -2610,7 +3170,7 @@ gmp__mpmath_normalize(PyObject *Py_UNUSED(module), PyObject *const *args,
     zz_err ret = ZZ_OK;
 
     if (!exp || !man || (ret = zz_mpmath_normalize(prec, rnd, &negative,
-                                                   &man->z, &exp->z, &bc)))
+                                                   MPZ_Z(man), MPZ_Z(exp), &bc)))
     {
         /* LCOV_EXCL_START */
         Py_XDECREF((PyObject *)man);
@@ -2668,13 +3228,13 @@ gmp__mpmath_create(PyObject *Py_UNUSED(module), PyObject *const *args,
         return NULL;
     }
 
-    bool negative = zz_isneg(&man->z);
-    zz_bitcnt_t bc = zz_bitlen(&man->z);
+    bool negative = zz_isneg(MPZ_Z(man));
+    zz_bitcnt_t bc = zz_bitlen(MPZ_Z(man));
     zz_bitcnt_t prec = 0;
     zz_rnd rnd = ZZ_RNDZ;
 
     if (negative) {
-        (void)zz_abs(&man->z, &man->z);
+        (void)zz_abs(MPZ_Z(man), MPZ_Z(man));
     }
     if (nargs > 2) {
         prec = PyLong_AsUnsignedLongLong(args[2]);
@@ -2700,7 +3260,7 @@ gmp__mpmath_create(PyObject *Py_UNUSED(module), PyObject *const *args,
     zz_err ret = ZZ_OK;
 
     if (!exp || (ret = zz_mpmath_normalize(prec, rnd, &negative,
-                                           &man->z, &exp->z, &bc)))
+                                           MPZ_Z(man), MPZ_Z(exp), &bc)))
     {
         /* LCOV_EXCL_START */
         Py_DECREF(man);
