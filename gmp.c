@@ -1774,9 +1774,8 @@ parse_int_format_spec(PyObject *obj, PyObject *format_spec,
         /* More than one char remains, so this is an invalid format
            specifier. */
         PyErr_Format(PyExc_ValueError,
-                     ("Invalid format specifier '%U' for object "
-                      "of type '%.200U'"), format_spec,
-                     PyType_GetFullyQualifiedName(Py_TYPE(obj)));
+                     "Invalid format specifier '%U' for an integer",
+                     format_spec);
         return 0;
     }
     if (end-pos == 1) {
@@ -2025,9 +2024,7 @@ Py_LOCAL(PyObject *)
 __format__(PyObject *self, PyObject *format_spec)
 {
     if (!PyUnicode_Check(format_spec)) {
-        PyErr_Format(PyExc_TypeError,
-                     "__format__() argument must be str, not %U",
-                     PyType_GetFullyQualifiedName(Py_TYPE(format_spec)));
+        PyErr_SetString(PyExc_TypeError, "__format__() argument must be str");
         return NULL;
     }
 
@@ -2070,8 +2067,7 @@ __format__(PyObject *self, PyObject *format_spec)
         break;
     default:
         PyErr_Format(PyExc_ValueError,
-                     "Unknown format code '%c' for object of type '%U'",
-                     format.type, PyType_GetFullyQualifiedName(Py_TYPE(self)));
+                     "Unknown format code '%c' for an integer", format.type);
         return NULL;
     }
 
