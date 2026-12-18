@@ -161,22 +161,23 @@ MPZ_from_str(PyObject *obj, int base)
 Py_LOCAL_INLINE(int64_t) PyLong_AsInt64AndOverflow(PyObject *obj, int *error);
 
 Py_LOCAL(MPZ_Object *)
-MPZ_from_int(PyObject *obj)
+MPZ_from_int(PyObject *obj, int known_big)
 {
-    int error;
-    int64_t value = PyLong_AsInt64AndOverflow(obj, &error);
+    if (!known_big) {
+        int64_t value = PyLong_AsInt64AndOverflow(obj, &known_big);
 
-    if (!error) {
-        if (value == -1 && PyErr_Occurred()) {
-            return NULL;
+        if (!known_big) {
+            if (value == -1 && PyErr_Occurred()) {
+                return NULL;
+            }
+
+            MPZ_Object *res = MPZ_new();
+
+            if (res && zz_set(value, ZZ(res))) {
+                PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+            }
+            return res;
         }
-
-        MPZ_Object *res = MPZ_new();
-
-        if (res && zz_set(value, ZZ(res))) {
-            PyErr_NoMemory(); /* LCOV_EXCL_LINE */
-        }
-        return res;
     }
 
 #if PY_VERSION_HEX > 0x030E00B0
@@ -408,7 +409,7 @@ new_impl(PyObject *arg, PyObject *base_arg)
 
     if (Py_IsNone(base_arg)) {
         if (PyLong_Check(arg)) {
-            return (PyObject *)MPZ_from_int(arg);
+            return (PyObject *)MPZ_from_int(arg, 0);
         }
         if (MPZ_CheckExact(arg)) {
             return Py_NewRef(arg);
@@ -418,7 +419,7 @@ new_impl(PyObject *arg, PyObject *base_arg)
             PyObject *mpz = NULL;
 
             if (integer) {
-                mpz = (PyObject *)MPZ_from_int(integer);
+                mpz = (PyObject *)MPZ_from_int(integer, 0);
                 Py_DECREF(integer);
             }
             return mpz;
@@ -460,7 +461,7 @@ str:
             integer = PyObject_CallFunction(int_func, "OO", arg, base_arg);
         }
         if (integer) {
-            PyObject *res = (PyObject *)MPZ_from_int(integer);
+            PyObject *res = (PyObject *)MPZ_from_int(integer, 0);
 
             if (!res) {
                 return NULL; /* LCOV_EXCL_LINE */
@@ -652,7 +653,7 @@ PyLong_AsInt64AndOverflow(PyObject *obj, int *error)
         u = (MPZ_Object *)Py_NewRef(a); \
     }                                   \
     else if (PyLong_Check(a)) {         \
-        u = MPZ_from_int(a);            \
+        u = MPZ_from_int(a, 0);         \
         if (!u) {                       \
             goto end;                   \
         }                               \
@@ -673,7 +674,7 @@ PyLong_AsInt64AndOverflow(PyObject *obj, int *error)
                                                      \
         ival = PyLong_AsInt64AndOverflow(a, &error); \
         if (error) {                                 \
-            u = MPZ_from_int(a);                     \
+            u = MPZ_from_int(a, error);              \
             if (!u) {                                \
                 goto end;                            \
             }                                        \
@@ -907,7 +908,7 @@ BINOP(rem, PyNumber_Remainder)
         u = (MPZ_Object *)Py_NewRef(a); \
     }                                   \
     else {                              \
-        u = MPZ_from_int(a);            \
+        u = MPZ_from_int(a, 0);         \
         if (!u) {                       \
             goto end;                   \
         }                               \
@@ -922,7 +923,7 @@ BINOP(rem, PyNumber_Remainder)
                                                      \
         ival = PyLong_AsInt64AndOverflow(a, &error); \
         if (error) {                                 \
-            u = MPZ_from_int(a);                     \
+            u = MPZ_from_int(a, error);              \
             if (!u) {                                \
                 goto end;                            \
             }                                        \
@@ -1510,7 +1511,7 @@ noop:
         ndigits = (MPZ_Object *)plus(args[0]);
     }
     else {
-        ndigits = MPZ_from_int(args[0]);
+        ndigits = MPZ_from_int(args[0], 0);
     }
     if (!ndigits) {
         return NULL;
@@ -2588,7 +2589,7 @@ gmp__mpmath_normalize(PyObject *Py_UNUSED(module), PyObject *const *args,
     }
 
     MPZ_Object *man = (MPZ_Object *)plus(args[1]);
-    MPZ_Object *exp = MPZ_from_int(args[2]);
+    MPZ_Object *exp = MPZ_from_int(args[2], 0);
     zz_err ret = ZZ_OK;
 
     if (!exp || !man || (ret = zz_mpmath_normalize(prec, rnd, &negative,
@@ -2634,7 +2635,7 @@ gmp__mpmath_create(PyObject *Py_UNUSED(module), PyObject *const *args,
         man = (MPZ_Object *)plus(args[0]);
     }
     else if (PyLong_Check(args[0])) {
-        man = MPZ_from_int(args[0]);
+        man = MPZ_from_int(args[0], 0);
         if (!man) {
             return NULL; /* LCOV_EXCL_LINE */
         }
@@ -2678,7 +2679,7 @@ gmp__mpmath_create(PyObject *Py_UNUSED(module), PyObject *const *args,
         prec = bc;
     }
 
-    MPZ_Object *exp = MPZ_from_int(args[1]);
+    MPZ_Object *exp = MPZ_from_int(args[1], 0);
     zz_err ret = ZZ_OK;
 
     if (!exp || (ret = zz_mpmath_normalize(prec, rnd, &negative,
