@@ -852,7 +852,7 @@ to_bool(PyObject *self)
                                 "too many digits in integer");  \
             }                                                   \
             else {                                              \
-                PyErr_NoMemory();                               \
+                PyErr_NoMemory(); /* LCOV_EXCL_LINE */          \
             }                                                   \
         }                                                       \
     end:                                                        \
@@ -1091,20 +1091,14 @@ numbers:
             ret = zz_##suff(ival, ZZ(v), ZZ(res));              \
         }                                                       \
         if (ret) {                                              \
-            /* LCOV_EXCL_START */                               \
             Py_CLEAR(res);                                      \
-            if (ret == ZZ_VAL) {                                \
-                PyErr_SetString(PyExc_ValueError,               \
-                                "negative shift count");        \
-            }                                                   \
-            else if (ret == ZZ_BUF) {                           \
+            if (ret == ZZ_BUF) {                                \
                 PyErr_SetString(PyExc_OverflowError,            \
                                 "too many digits in integer");  \
             }                                                   \
             else {                                              \
-                PyErr_NoMemory();                               \
+                PyErr_NoMemory(); /* LCOV_EXCL_LINE */          \
             }                                                   \
-            /* LCOV_EXCL_STOP */                                \
         }                                                       \
     end:                                                        \
         Py_XDECREF((PyObject *)u);                              \
@@ -1125,7 +1119,6 @@ numbers:
         zz_err ret = ZZ_OK;                                     \
                                                                 \
         if (res && (ret = zz_##suff(ZZ(u), ZZ(v), ZZ(res)))) {  \
-            /* LCOV_EXCL_START */                               \
             Py_CLEAR(res);                                      \
             if (ret == ZZ_VAL) {                                \
                 PyErr_SetString(PyExc_ValueError,               \
@@ -1136,9 +1129,8 @@ numbers:
                                 "too many digits in integer");  \
             }                                                   \
             else {                                              \
-                PyErr_NoMemory();                               \
+                PyErr_NoMemory(); /* LCOV_EXCL_LINE */          \
             }                                                   \
-            /* LCOV_EXCL_STOP */                                \
         }                                                       \
     end:                                                        \
         Py_XDECREF((PyObject *)u);                              \
