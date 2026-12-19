@@ -124,7 +124,7 @@ def test_format_bulk(x, fmt):
 
 def test_format_interface():
     mx = mpz(123)
-    with pytest.raises(TypeError, match="int"):
+    with pytest.raises(TypeError, match="argument must be str"):
         mx.__format__(321)
     with pytest.raises(ValueError, match="Unknown format code"):
         format(mx, "q")
