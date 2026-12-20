@@ -38,6 +38,7 @@ typedef enum {
     MPZ_FAST_XOR,
     MPZ_FAST_LSHIFT,
     MPZ_FAST_RSHIFT,
+    MPZ_FAST_POS,
     MPZ_FAST_NEG,
     MPZ_FAST_ABS,
     MPZ_FAST_INVERT,
@@ -997,7 +998,7 @@ hash(PyObject *self)
         return (PyObject *)res;                                \
     }
 
-UNOP(pos, plus, MPZ_FAST_NONE)
+UNOP(pos, plus, MPZ_FAST_POS)
 UNOP(neg, nb_negative, MPZ_FAST_NEG)
 UNOP(abs, nb_absolute, MPZ_FAST_ABS)
 UNOP(invert, nb_invert, MPZ_FAST_INVERT) /* may overflow */
@@ -1220,6 +1221,8 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
 
     int64_t value = ((MPZ_Object *)self)->value;
     switch (op) {
+        case MPZ_FAST_POS:
+            break;
         case MPZ_FAST_NEG:
             value = -value;
             break;
