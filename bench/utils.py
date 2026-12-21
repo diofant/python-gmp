@@ -1,4 +1,5 @@
 import os
+import time
 
 if os.getenv("T") == "gmpy2.mpz":
     from gmpy2 import mpz
@@ -15,3 +16,12 @@ def mysum(xs):
     for t in xs[1:]:
         total += t
     return t
+
+
+def make_time_func(f):
+    def bench(loops, *args):
+        t0 = time.perf_counter()
+        for _ in range(loops):
+            f(*args)
+        return time.perf_counter() - t0
+    return bench
