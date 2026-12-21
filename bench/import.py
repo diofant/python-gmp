@@ -3,9 +3,10 @@
 
 import pyperf
 
-from bench.export import cases
 from bench.utils import make_time_func, mpz
 
+cases = ["1<<7", "1<<38", "(1<<129) + 3", "1<<300",
+         "1<<3000", "1<<10000"]
 runner = pyperf.Runner()
 mpz_func = make_time_func(mpz)
 for c in cases:
