@@ -2,7 +2,7 @@
 
 import pyperf
 
-from bench.utils import mpz
+from bench.utils import make_time_func, mpz
 
 zero = mpz(0)
 one = mpz(1)
@@ -37,8 +37,8 @@ def collatz2(n):
 
 
 runner = pyperf.Runner()
-for f in [collatz0, collatz1, collatz2]:
+for f in map(make_time_func, [collatz0, collatz1, collatz2]):
     for v in ["97", "871", "(1<<128)+31"]:
         h = f"{f.__name__}({v})"
         i = eval(v)
-        runner.bench_func(h, f, i)
+        runner.bench_time_func(h, f, i)

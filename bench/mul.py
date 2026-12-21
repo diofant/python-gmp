@@ -4,15 +4,15 @@ from operator import mul
 
 import pyperf
 
-from bench.utils import mpz
+from bench.utils import make_time_func, mpz
 
-values = ["1<<7", "1<<38", "1<<300", "1<<3000"]
-
+cases = ["1<<7", "1<<38", "1<<300", "1<<3000"]
 runner = pyperf.Runner()
-for v in values:
+mul_func = make_time_func(mul)
+for v in cases:
     i = eval(v)
     bn = '("'+v+'")**2'
     x = mpz(i)
     # make y != x to avoid a quick mpn_sqr() path on gmp/flint
     y = mpz(i + 1)
-    runner.bench_func(bn, mul, x, y)
+    runner.bench_time_func(bn, mul_func, x, y)
