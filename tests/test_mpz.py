@@ -1041,12 +1041,6 @@ def test_int_api():
         if meth.startswith("_") or not callable(m):
             continue
         mz = getattr(mpz, meth)
-        try:
-            m_sig = inspect.signature(m)
-        except ValueError:
-            # Signatures for some METH_NOARGS builtins were
-            # unavailable til python/cpython#107794.
-            if sys.version_info < (3, 13):
-                continue
+        m_sig = inspect.signature(m)
         mz_sig = inspect.signature(mz)
         assert m_sig == mz_sig
