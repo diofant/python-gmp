@@ -5,8 +5,8 @@ import pyperf
 
 from bench.utils import make_time_func, mpz
 
-cases = ["1<<7", "1<<38", "(1<<129) + 3", "1<<300",
-         "1<<3000", "1<<10000"]
+cases = ["1<<7", "(1<<64) + 11", "(1<<129) + 3",
+         "(1<<256)+5", "1<<300", "1<<3000", "1<<10000"]
 runner = pyperf.Runner()
 int_func = make_time_func(int)
 for c in cases:
