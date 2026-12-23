@@ -108,7 +108,7 @@ then
   fi
 fi
 
-ZZ_VERSION=0.9.0a9
+ZZ_VERSION=0.9.0a10
 ZZ_DIR=zz-${ZZ_VERSION}
 ZZ_URL=https://github.com/diofant/zz/releases/download/v${ZZ_VERSION}/${ZZ_DIR}.tar.gz
 
@@ -121,7 +121,7 @@ then
   autoreconf -if
 fi
 
-CONFIG_ARGS="--enable-shared --disable-static --with-pic --prefix=$PREFIX"
+CONFIG_ARGS="--enable-shared --disable-static --with-pic --disable-assert --prefix=$PREFIX"
 if [ $SKIP_GMP = "no" ]
 then
   CONFIG_ARGS="${CONFIG_ARGS} --with-gmp=$PREFIX"
