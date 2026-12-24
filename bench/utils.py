@@ -24,4 +24,5 @@ def make_time_func(f):
         for _ in range(loops):
             f(*args)
         return time.perf_counter() - t0
+    bench.__name__ = f.__name__
     return bench
