@@ -1,15 +1,18 @@
 # bench/export.py
 
+
 import pyperf
 
-from bench.utils import mpz
+from bench.utils import make_time_func, mpz
 
-cases = ["1<<7", "1<<38", "1<<300", "1<<3000", "1<<10000"]
+cases = ["1<<7", "(1<<64) + 11", "(1<<129) + 3",
+         "(1<<256)+5", "1<<300", "1<<3000", "1<<10000"]
 runner = pyperf.Runner()
+int_func = make_time_func(int)
 for c in cases:
-    i = eval(c)
-    m = mpz(i)
-    runner.bench_func(c, int, m)
+    z = eval(c)
+    mz = mpz(z)
+    runner.bench_time_func(c, int_func, mz)
     c = f"-({c})"
-    m = -m
-    runner.bench_func(c, int, m)
+    mz = -mz
+    runner.bench_time_func(c, int_func, mz)

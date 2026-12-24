@@ -378,8 +378,6 @@ free:
 #endif /* PY_VERSION_HEX > 0x030E00B0 */
 }
 
-Py_LOCAL(void) revstr(unsigned char *s, Py_ssize_t l, Py_ssize_t r);
-
 Py_LOCAL(PyObject *)
 MPZ_to_int(MPZ_Object *u)
 {

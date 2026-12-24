@@ -2,6 +2,7 @@ name: Build Wheels
 on: [workflow_dispatch, workflow_call]
 jobs:
   build_wheels:
+    timeout-minutes: 70
     name: Build wheel on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
