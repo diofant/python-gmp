@@ -29,7 +29,6 @@ extern PyTypeObject MPZ_Type;
     (&((MPZ_Object *)(x))->z)
 
 typedef enum {
-    MPZ_FAST_NONE,
     MPZ_FAST_ADD,
     MPZ_FAST_SUB,
     MPZ_FAST_MUL,
@@ -951,12 +950,12 @@ hash(PyObject *self)
     Py_LOCAL(PyObject *)                                       \
     func(PyObject *self)                                       \
     {                                                          \
-        if (fastop != MPZ_FAST_NONE) {                         \
-            PyObject *fast_result = MPZ_small_unary(self, fastop); \
-            if (fast_result || PyErr_Occurred()) {             \
-                return fast_result;                            \
-            }                                                  \
-        }                                                      \
+        PyObject *fast_result = MPZ_small_unary(self, fastop); \
+        \
+        if (fast_result || PyErr_Occurred()) {             \
+            return fast_result;                            \
+        }                                                  \
+        \
         MPZ_Object *res = MPZ_new();                           \
                                                                \
         if (!res) {                                            \
@@ -1082,10 +1081,7 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
 {
     int64_t a, b, result;
 
-    if (op == MPZ_FAST_NONE
-        || !MPZ_small_value(left, &a)
-        || !MPZ_small_value(right, &b))
-    {
+    if (!MPZ_small_value(left, &a) || !MPZ_small_value(right, &b)) {
         return NULL;
     }
 
@@ -1175,7 +1171,6 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
             }
             break;
         /* LCOV_EXCL_START */
-        case MPZ_FAST_NONE:
         default:
             return NULL;
         /* LCOV_EXCL_STOP */
