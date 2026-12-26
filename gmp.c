@@ -21,8 +21,10 @@ extern PyTypeObject MPZ_Type;
 #define MPZ_SMALL_MIN (-((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1)))
 #define MPZ_SMALL_MAX ((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1))
 
-#define MPZ_IS_TAGGED(x) \
+#define MPZ_IS_BIG(x) \
     (((int64_t)(((MPZ_Object *)(x))->value) >> MPZ_SMALL_BITCOUNT_MAX) == INT64_C(1))
+#define MPZ_IS_SMALL(x) \
+    (((int64_t)(((MPZ_Object *)(x))->value) >> MPZ_SMALL_BITCOUNT_MAX) != INT64_C(1))
 #define MPZ_TAG_POINTER(x) \
     ((int64_t)((intptr_t)(x) >> 4) | (INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX))
 #define MPZ_UNTAG_POINTER(x) \
@@ -51,7 +53,7 @@ static PyObject *MPZ_small_unary(PyObject *self, mpz_fast_op op);
 static zz_t *
 MPZ_promote(MPZ_Object *u)
 {
-    if (MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_BIG(u)) {
         return MPZ_UNTAG_POINTER(u);
     }
 
@@ -80,7 +82,7 @@ MPZ_promote(MPZ_Object *u)
 static void
 MPZ_demote(MPZ_Object *u)
 {
-    if (!MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_SMALL(u)) {
         return;
     }
 
@@ -196,7 +198,7 @@ MPZ_to_str(MPZ_Object *u, int base, bool tag)
                         "mpz base must be >= 2 and <= 36");
         return NULL;
     }
-    if (!MPZ_IS_TAGGED(u) && base == 10) {
+    if (MPZ_IS_SMALL(u) && base == 10) {
         if (tag) {
             return PyUnicode_FromFormat("mpz(%lld)", (long long)u->value);
         }
@@ -385,7 +387,7 @@ MPZ_to_int(MPZ_Object *u)
 {
     int64_t value;
 
-    if (!MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_SMALL(u)) {
         return PyLong_FromInt64(u->value);
     }
 
@@ -703,7 +705,7 @@ dealloc(PyObject *self)
     MPZ_demote(u);
 
 #ifdef ON_CPYTHON
-    if (MPZ_CheckExact(self) && MPZ_IS_TAGGED(u)
+    if (MPZ_CheckExact(self) && MPZ_IS_BIG(u)
         && global.large_freelist_size < MAX_FREELIST_SIZE)
     {
         zz_t *z = MPZ_UNTAG_POINTER(u);
@@ -713,7 +715,7 @@ dealloc(PyObject *self)
         }
     }
     if (global.freelist_size < MAX_FREELIST_SIZE
-        && !MPZ_IS_TAGGED(u)
+        && MPZ_IS_SMALL(u)
         && MPZ_CheckExact(self))
     {
         global.freelist[global.freelist_size++] = (MPZ_Object *)self;
@@ -728,7 +730,7 @@ dealloc(PyObject *self)
         else {
             tp_free = PyType_GetSlot(Py_TYPE(self), Py_tp_free);
         }
-        if (MPZ_IS_TAGGED(u)) {
+        if (MPZ_IS_BIG(u)) {
             zz_t *z = MPZ_UNTAG_POINTER(u);
             zz_clear(z);
             free(z);
@@ -925,7 +927,7 @@ hash(PyObject *self)
         return hash;
     }
 
-    if (!MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_SMALL(u)) {
         hash = u->value % pyhash_modulus;
         if (hash == -1) {
             hash = -2;
@@ -1013,7 +1015,7 @@ Py_LOCAL(int)
 to_bool(PyObject *self)
 {
     MPZ_Object *u = (MPZ_Object *)self;
-    if (!MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_SMALL(u)) {
         return u->value != 0;
     }
     return !zz_iszero(ZZ(u));
@@ -1024,7 +1026,7 @@ MPZ_small_value(PyObject *obj, int64_t *value)
 {
     if (MPZ_Check(obj)) {
         MPZ_Object *u = (MPZ_Object *)obj;
-        if (!MPZ_IS_TAGGED(u)) {
+        if (MPZ_IS_SMALL(u)) {
             *value = u->value;
             return true;
         }
@@ -1215,7 +1217,7 @@ MPZ_small_binary(PyObject *left, PyObject *right, mpz_fast_op op)
 static PyObject *
 MPZ_small_unary(PyObject *self, mpz_fast_op op)
 {
-    if (!MPZ_Check(self) || MPZ_IS_TAGGED(self)) {
+    if (!MPZ_Check(self) || MPZ_IS_BIG(self)) {
         return NULL;
     }
 
@@ -1266,10 +1268,10 @@ MPZ_small_unary(PyObject *self, mpz_fast_op op)
                                                                 \
         CHECK_OPv2(u, self);                                    \
         CHECK_OPv2(v, other);                                   \
-        zz_t *uz = u ? (MPZ_IS_TAGGED(u)                 \
+        zz_t *uz = u ? (MPZ_IS_BIG(u)                 \
                         ? MPZ_UNTAG_POINTER(u) : ZZ(u)) \
                      : NULL;                                    \
-        zz_t *vz = v ? (MPZ_IS_TAGGED(v)                 \
+        zz_t *vz = v ? (MPZ_IS_BIG(v)                 \
                         ? MPZ_UNTAG_POINTER(v) : ZZ(v)) \
                      : NULL;                                    \
         res = MPZ_new_large();                                        \
@@ -1429,9 +1431,9 @@ nb_divmod(PyObject *self, PyObject *other)
     CHECK_OP_INTv2(u, self);
     CHECK_OP_INTv2(v, other);
 
-    zz_t *uz = u ? (MPZ_IS_TAGGED(u)
+    zz_t *uz = u ? (MPZ_IS_BIG(u)
                     ? MPZ_UNTAG_POINTER(u) : ZZ(u)) : NULL;
-    zz_t *vz = v ? (MPZ_IS_TAGGED(v)
+    zz_t *vz = v ? (MPZ_IS_BIG(v)
                     ? MPZ_UNTAG_POINTER(v) : ZZ(v)) : NULL;
     MPZ_Object *q = MPZ_new();
     MPZ_Object *r = MPZ_new();
@@ -1565,10 +1567,10 @@ numbers:
                                                                 \
         CHECK_OP_INTv2(u, self);                                \
         CHECK_OP_INTv2(v, other);                               \
-        zz_t *uz = u ? (MPZ_IS_TAGGED(u)                 \
+        zz_t *uz = u ? (MPZ_IS_BIG(u)                 \
                         ? MPZ_UNTAG_POINTER(u) : ZZ(u)) \
                      : NULL;                                    \
-        zz_t *vz = v ? (MPZ_IS_TAGGED(v)                 \
+        zz_t *vz = v ? (MPZ_IS_BIG(v)                 \
                         ? MPZ_UNTAG_POINTER(v) : ZZ(v)) \
                      : NULL;                                    \
         res = MPZ_new();                                        \
@@ -1620,9 +1622,9 @@ numbers:
                                                                 \
         CHECK_OP_INT(u, self);                                  \
         CHECK_OP_INT(v, other);                                 \
-        zz_t *uz = MPZ_IS_TAGGED(u)                      \
+        zz_t *uz = MPZ_IS_BIG(u)                      \
                  ? MPZ_UNTAG_POINTER(u) : ZZ(u);      \
-        zz_t *vz = MPZ_IS_TAGGED(v)                      \
+        zz_t *vz = MPZ_IS_BIG(v)                      \
                  ? MPZ_UNTAG_POINTER(v) : ZZ(v);      \
         res = MPZ_new();                                        \
                                                                 \
@@ -2136,7 +2138,7 @@ __reduce_ex__(PyObject *self, PyObject *Py_UNUSED(protocol))
     MPZ_Object *u = (MPZ_Object *)self;
     Py_ssize_t len;
 
-    if (!MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_SMALL(u)) {
         len = 8;
     }
     else {
@@ -2154,7 +2156,7 @@ __sizeof__(PyObject *self, PyObject *Py_UNUSED(args))
     MPZ_Object *u = (MPZ_Object *)self;
 
     size_t size = sizeof(MPZ_Object);
-    if (MPZ_IS_TAGGED(u)) {
+    if (MPZ_IS_BIG(u)) {
         size += zz_sizeof(MPZ_UNTAG_POINTER(u));
     }
     return PyLong_FromSize_t(size);
