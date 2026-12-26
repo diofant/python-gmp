@@ -7,8 +7,8 @@
 
 typedef struct {
     PyObject_HEAD
-    Py_hash_t hash;
     int64_t value;
+    zz_t z;
 } MPZ_Object;
 
 extern PyTypeObject MPZ_Type;
@@ -22,13 +22,11 @@ extern PyTypeObject MPZ_Type;
 #define MPZ_SMALL_MAX ((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1))
 
 #define MPZ_IS_BIG(x) \
-    (((int64_t)(((MPZ_Object *)(x))->value) >> MPZ_SMALL_BITCOUNT_MAX) == INT64_C(1))
+    ((((MPZ_Object *)(x))->z).digits != NULL)
 #define MPZ_IS_SMALL(x) \
-    (((int64_t)(((MPZ_Object *)(x))->value) >> MPZ_SMALL_BITCOUNT_MAX) != INT64_C(1))
-#define MPZ_TAG_POINTER(x) \
-    ((int64_t)((intptr_t)(x) >> 4) | (INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX))
+    ((((MPZ_Object *)(x))->z).digits == NULL)
 #define MPZ_UNTAG_POINTER(x) \
-    ((zz_t *)((intptr_t)((MPZ_Object *)(x)->value) << 4))
+    (&((MPZ_Object *)(x))->z)
 
 typedef enum {
     MPZ_FAST_NONE,
@@ -57,25 +55,23 @@ MPZ_promote(MPZ_Object *u)
         return MPZ_UNTAG_POINTER(u);
     }
 
-    zz_t *z = malloc(sizeof(zz_t));
+    zz_t *z = MPZ_UNTAG_POINTER(u);
 
-    /* LCOV_EXCL_START */
-    if (!z || zz_init(z)) {
-        free(z);
-        PyErr_NoMemory();
-        return NULL;
-    }
-    /* LCOV_EXCL_STOP */
-    /* LCOV_EXCL_START */
-    if (zz_set(u->value, z)) {
+    if (!u->value && zz_set(1, z) != ZZ_OK) {
+        /* LCOV_EXCL_START */
         zz_clear(z);
-        free(z);
         PyErr_NoMemory();
         return NULL;
+        /* LCOV_EXCL_STOP */
     }
-    /* LCOV_EXCL_STOP */
-    u->value = MPZ_TAG_POINTER(z);
-    u->hash = -1;
+    if (zz_set(u->value, z)) {
+        /* LCOV_EXCL_START */
+        zz_clear(z);
+        PyErr_NoMemory();
+        return NULL;
+        /* LCOV_EXCL_STOP */
+    }
+    u->value = -1;
     return z;
 }
 
@@ -94,7 +90,6 @@ MPZ_demote(MPZ_Object *u)
     {
         u->value = value;
         zz_clear(z);
-        free(z);
     }
 }
 
@@ -136,11 +131,13 @@ MPZ_new(void)
         if (!res) {
             return NULL; /* LCOV_EXCL_LINE */
         }
+        if (zz_init(MPZ_UNTAG_POINTER(res))) {
+            return (MPZ_Object *)PyErr_NoMemory(); /* LCOV_EXCL_LINE */
+        }
 #ifdef ON_CPYTHON
     }
 #endif
     res->value = 0;
-    res->hash = -1;
     return res;
 }
 
@@ -153,7 +150,7 @@ MPZ_new_large(void)
     if (global.large_freelist_size) {
         res = global.large_freelist[--global.large_freelist_size];
         zz_t *z = MPZ_UNTAG_POINTER(res);
-        (void)zz_set_i64(0, z);
+        (void)zz_set(0, z);
         Py_INCREF((PyObject *)res);
     }
     else {
@@ -162,21 +159,15 @@ MPZ_new_large(void)
         if (!res) {
             return NULL; /* LCOV_EXCL_LINE */
         }
-
-        zz_t *z = malloc(sizeof(zz_t));
-
-        if (!z || zz_init(z)) {
-            /* LCOV_EXCL_START */
-            free(z);
-            PyErr_NoMemory();
-            return NULL;
-            /* LCOV_EXCL_STOP */
+        if (zz_init(MPZ_UNTAG_POINTER(res))
+            || zz_set(1, MPZ_UNTAG_POINTER(res)))
+        {
+            return (MPZ_Object *)PyErr_NoMemory(); /* LCOV_EXCL_LINE */
         }
-        res->value = MPZ_TAG_POINTER(z);
 #ifdef ON_CPYTHON
     }
 #endif
-    res->hash = -1;
+    res->value = -1;
     return res;
 }
 
@@ -184,7 +175,6 @@ static void
 MPZ_set_small(MPZ_Object *u, int64_t value)
 {
     u->value = value;
-    u->hash = -1;
 }
 
 static const char *MPZ_TAG = "mpz(";
@@ -733,7 +723,6 @@ dealloc(PyObject *self)
         if (MPZ_IS_BIG(u)) {
             zz_t *z = MPZ_UNTAG_POINTER(u);
             zz_clear(z);
-            free(z);
         }
         tp_free(self);
 #ifdef ON_CPYTHON
@@ -917,27 +906,19 @@ hash(PyObject *self)
 {
     MPZ_Object *u = (MPZ_Object *)self;
 #ifdef Py_GIL_DISABLED
-    Py_hash_t hash = atomic_load_explicit((const _Atomic(Py_hash_t) *)&u->hash,
+    Py_hash_t hash = atomic_load_explicit((const _Atomic(int64_t) *)&u->value,
                                           memory_order_relaxed);
 #else
-    Py_hash_t hash = u->hash;
+    Py_hash_t hash = u->value;
 #endif
 
-    if (hash != -1) {
-        return hash;
-    }
-
-    if (MPZ_IS_SMALL(u)) {
-        hash = u->value % pyhash_modulus;
+    if (MPZ_IS_SMALL(self)) {
         if (hash == -1) {
             hash = -2;
         }
-#ifdef Py_GIL_DISABLED
-        atomic_store_explicit((_Atomic(Py_hash_t) *)&u->hash,
-                              hash, memory_order_relaxed);
-#else
-        u->hash = hash;
-#endif
+        return hash;
+    }
+    if (hash != -1) {
         return hash;
     }
 
@@ -958,11 +939,11 @@ hash(PyObject *self)
         hash = -2;
     }
 #ifdef Py_GIL_DISABLED
-    atomic_store_explicit((_Atomic(Py_hash_t) *)&u->hash,
+    atomic_store_explicit((_Atomic(Py_hash_t) *)&u->value,
                           hash, memory_order_relaxed);
     return hash;
 #else
-    return u->hash = hash;
+    return u->value = hash;
 #endif
 }
 
