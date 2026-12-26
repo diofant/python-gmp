@@ -17,16 +17,16 @@ extern PyTypeObject MPZ_Type;
 #define MPZ_Check(u) PyObject_TypeCheck((u), &MPZ_Type)
 
 #define MPZ_BITS (CHAR_BIT * (Py_ssize_t)sizeof(int64_t))
-#define MPZ_SMALL_BITCOUNT_MAX (MPZ_BITS - 2)
+#define MPZ_SMALL_BITCOUNT_MAX (MPZ_BITS - 4)
 #define MPZ_SMALL_MIN (-((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1)))
 #define MPZ_SMALL_MAX ((INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX) - INT64_C(1))
 
 #define MPZ_IS_TAGGED(x) \
     (((int64_t)(((MPZ_Object *)(x))->value) >> MPZ_SMALL_BITCOUNT_MAX) == INT64_C(1))
 #define MPZ_TAG_POINTER(x) \
-    ((int64_t)((intptr_t)(x) >> 2) | (INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX))
+    ((int64_t)((intptr_t)(x) >> 4) | (INT64_C(1) << MPZ_SMALL_BITCOUNT_MAX))
 #define MPZ_UNTAG_POINTER(x) \
-    ((zz_t *)((intptr_t)((MPZ_Object *)(x)->value) << 2))
+    ((zz_t *)((intptr_t)((MPZ_Object *)(x)->value) << 4))
 
 typedef enum {
     MPZ_FAST_NONE,
